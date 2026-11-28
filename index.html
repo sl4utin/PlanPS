@@ -1,0 +1,758 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:">
+  <title>План PS — растровый редактор</title>
+  <link rel="icon" href="./favicon.ico">
+  <link rel="stylesheet" href="./src/style.css">
+  <style id="print-page-size"></style>
+  <script type="module" src="./src/main.js"></script>
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand"><span class="brand-mark" data-icon="brand"></span>План PS</div>
+    <div class="file-actions">
+      <button data-action="new" title="Создать документ"><span data-icon="new"></span><span>Новый</span></button>
+      <button data-action="open" title="Открыть изображение или проект"><span data-icon="folder"></span><span>Открыть</span></button>
+      <button data-action="save" title="Сохранить редактируемый проект"><span data-icon="save"></span><span>Сохранить</span></button>
+      <button data-action="drafts" title="Восстановить черновик" aria-label="Черновики"><span data-icon="undo"></span><span>Черновики</span></button>
+      <button class="icon-button" data-action="copy-pixels" title="Копировать пиксели (Ctrl+C)" aria-label="Копировать пиксели"><span data-icon="copy"></span></button>
+      <button class="icon-button" data-action="paste-pixels" title="Вставить изображение (Ctrl+V)" aria-label="Вставить изображение"><span data-icon="paste"></span></button>
+      <button class="icon-button" data-action="print" title="Печать (Ctrl+P)" aria-label="Печать"><span data-icon="print"></span></button>
+    </div>
+    <div class="top-end">
+      <div class="history-actions">
+        <button class="icon-button" data-action="undo" title="Отменить (Ctrl+Z)" aria-label="Отменить"><span data-icon="undo"></span></button>
+        <button class="icon-button" data-action="redo" title="Повторить (Ctrl+Shift+Z)" aria-label="Повторить"><span data-icon="redo"></span></button>
+      </div>
+      <button class="primary" data-action="export"><span data-icon="download"></span>Экспорт</button>
+    </div>
+  </header>
+  <nav id="documents" aria-label="Открытые документы"></nav>
+  <main class="layout">
+    <nav id="tools" class="left-rail" aria-label="Инструменты"></nav>
+    <section class="workspace" aria-label="Рабочая область">
+      <header class="document-bar">
+        <div class="document-id"><span data-icon="document"></span><strong id="document-name"></strong><span id="document-size"></span></div>
+        <button class="compact" data-action="fit" title="Вписать холст"><span data-icon="fit"></span>Вписать</button>
+        <button class="compact" data-action="resize-canvas">Размер холста</button>
+        <button class="compact" data-action="regions">Области экспорта</button>
+        <button class="compact" data-action="update-nested" hidden>Применить к вложению</button>
+        <button class="compact" data-action="grid-settings" aria-pressed="false">Разметка</button>
+      </header>
+      <div id="viewport" class="viewport" tabindex="0" aria-label="Холст">
+        <canvas id="surface"></canvas>
+        <canvas id="overlay" aria-hidden="true"></canvas>
+      </div>
+      <div class="options-bar">
+        <div class="tool-title"><span id="active-icon"></span><strong id="active-tool"></strong></div>
+        <label id="color-control" for="color"><input type="color" id="color" value="#63e8c3"><span id="color-value">#63E8C3</span></label>
+        <label id="end-color-control" hidden>Конечный цвет <input type="color" id="end-color" value="#273a72"></label>
+        <div id="clone-options" hidden>
+          <button data-action="clone-source" aria-pressed="false">Указать источник</button>
+          <select id="clone-mode" aria-label="Слой-источник ретуши">
+            <option value="active">Активный слой</option>
+            <option value="visible">Видимое изображение</option>
+          </select>
+        </div>
+        <div id="mask-paint" class="paint-choices" role="group" aria-label="Рисование по маске" hidden>
+          <button data-action="mask-hide" aria-pressed="true"><span class="paint-swatch dark"></span>Скрыть</button>
+          <button data-action="mask-reveal" aria-pressed="false"><span class="paint-swatch light"></span>Вернуть</button>
+        </div>
+        <button data-action="preview-group-mask" aria-pressed="false" hidden>Вид маски</button>
+        <button data-action="finish-group-mask" hidden>К слоям</button>
+        <label id="size-control" for="brush-size"><span id="size-label">Размер</span><input id="brush-size" type="range" min="1" max="150" value="22"><output id="size-value">22 px</output></label>
+        <button data-action="brush-settings" hidden>Настройки кисти</button>
+        <div id="tonal-brush-options" hidden>
+          <label>Тоны
+            <select id="tonal-brush-range">
+              <option value="all">Весь диапазон</option>
+              <option value="shadows">Тени</option>
+              <option value="midtones" selected>Полутона</option>
+              <option value="highlights">Света</option>
+            </select>
+          </label>
+          <label>Сила <input id="tonal-brush-strength" type="range" min="1" max="100" value="30"><output id="tonal-brush-value">30%</output></label>
+        </div>
+        <div id="selection-actions" hidden>
+          <button data-action="selection-invert" title="Инвертировать выделение (Ctrl+Shift+I)">Инверсия</button>
+          <button data-action="selection-resize">Изменить границу</button>
+          <button data-action="crop">Обрезать</button>
+          <button data-action="clear">Очистить</button>
+          <button data-action="selection-mask">Маска из выделения</button>
+        </div>
+        <select id="selection-mode" aria-label="Режим выделения" hidden>
+          <option value="replace">Новое выделение</option>
+          <option value="add">Добавить</option>
+          <option value="subtract">Вычесть</option>
+          <option value="intersect">Пересечь</option>
+        </select>
+        <button data-action="saved-selections" hidden>Сохранённые выделения</button>
+        <div id="wand-options" hidden>
+          <label>Допуск <input id="wand-tolerance" type="range" min="0" max="100" value="12"><output id="wand-value">12%</output></label>
+          <label><input id="wand-contiguous" type="checkbox" checked> Смежные пиксели</label>
+        </div>
+        <div id="crop-tools" hidden>
+          <select id="crop-ratio" aria-label="Пропорции кадра">
+            <option value="">Свободно</option>
+            <option value="1:1">1:1</option>
+            <option value="4:3">4:3</option>
+            <option value="3:2">3:2</option>
+            <option value="16:9">16:9</option>
+            <option value="9:16">9:16</option>
+          </select>
+          <output id="crop-dimensions"></output>
+          <button data-action="crop-apply">Применить кадр</button>
+        </div>
+        <span id="tool-hint"></span>
+      </div>
+    </section>
+    <aside class="inspector" aria-label="Панели редактора">
+      <div class="side-tabs" role="group" aria-label="Панели">
+        <button type="button" data-panel="layers" aria-pressed="true">Слои</button>
+        <button type="button" data-panel="adjust" aria-pressed="false">Обработка</button>
+        <button type="button" data-panel="history" aria-pressed="false">История</button>
+      </div>
+      <section id="layers-panel" class="panel">
+        <div class="section-title">
+          <span>Слои документа</span>
+          <div class="section-actions">
+            <button class="icon-button" data-action="add-adjustment" title="Добавить корректирующий слой" aria-label="Добавить корректирующий слой"><span data-icon="adjustment"></span></button>
+            <button class="icon-button" data-action="add-group" title="Создать группу из активного слоя" aria-label="Создать группу"><span data-icon="group"></span></button>
+            <button class="icon-button" data-action="import" title="Добавить изображение слоем" aria-label="Добавить изображение слоем"><span data-icon="folder"></span></button>
+            <button class="icon-button" data-action="add" title="Добавить пустой слой" aria-label="Добавить пустой слой"><span data-icon="plus"></span></button>
+          </div>
+        </div>
+        <div id="layers" class="layer-list"></div>
+        <div id="multi-layer" class="mask-properties" hidden>
+          <h2 id="multi-layer-count">Выбрано слоёв</h2>
+          <div class="layer-alignment">
+            <select id="align-mode" aria-label="Способ выравнивания">
+              <option value="left">Левые края</option>
+              <option value="center-x">Центры по горизонтали</option>
+              <option value="right">Правые края</option>
+              <option value="top">Верхние края</option>
+              <option value="center-y">Центры по вертикали</option>
+              <option value="bottom">Нижние края</option>
+            </select>
+            <button data-action="align-layers">Выровнять</button>
+            <button data-action="distribute-x">Равные промежутки по горизонтали</button>
+            <button data-action="distribute-y">Равные промежутки по вертикали</button>
+            <button data-action="merge-layers">Объединить в растр</button>
+            <p id="merge-reason" class="action-note"></p>
+          </div>
+        </div>
+        <div class="layer-actions">
+          <button class="icon-button" data-action="up" title="Переместить выше" aria-label="Переместить выше"><span data-icon="up"></span></button>
+          <button class="icon-button" data-action="down" title="Переместить ниже" aria-label="Переместить ниже"><span data-icon="down"></span></button>
+          <button class="icon-button" data-action="duplicate" title="Дублировать слой" aria-label="Дублировать слой"><span data-icon="copy"></span></button>
+          <button class="icon-button last" data-action="delete" title="Удалить слой" aria-label="Удалить слой"><span data-icon="trash"></span></button>
+        </div>
+        <div class="composition-buttons">
+          <button data-action="compositions"><span data-icon="composition"></span>Варианты монтажа</button>
+          <button data-action="timeline" title="Кадры анимации">Кадры</button>
+        </div>
+        <div id="embedded-properties" class="mask-properties" hidden>
+          <h2 id="embedded-title">Встроенное изображение</h2>
+          <p id="embedded-source" class="action-note"></p>
+          <div class="source-actions">
+            <button data-action="open-nested" hidden>Открыть содержимое</button>
+            <button data-action="replace-embedded">Заменить источник</button>
+            <button data-action="refresh-linked" hidden>Обновить из файла</button>
+            <button data-action="detach-linked" hidden>Встроить копию</button>
+            <button data-action="rasterize-embedded">Растеризовать</button>
+          </div>
+        </div>
+        <div id="adjustment-properties" class="mask-properties" hidden>
+          <h2>Корректирующий слой</h2>
+          <button data-action="edit-adjustment">Изменить коррекцию</button>
+        </div>
+        <div id="text-properties" class="mask-properties" hidden>
+          <h2>Текстовый слой</h2>
+          <div class="mask-targets">
+            <button data-action="edit-text">Изменить текст</button>
+            <button data-action="rasterize-text">Растеризовать</button>
+          </div>
+        </div>
+        <div id="figure-properties" class="mask-properties" hidden>
+          <h2>Слой фигуры</h2>
+          <div class="mask-targets">
+            <button data-action="edit-figure">Изменить фигуру</button>
+            <button data-action="rasterize-figure">Растеризовать</button>
+          </div>
+        </div>
+        <div class="layer-properties">
+          <h2>Свойства слоя</h2>
+          <label for="layer-name">Имя</label>
+          <input id="layer-name" maxlength="100">
+          <label for="layer-group">Группа</label>
+          <select id="layer-group"></select>
+          <label for="blend">Наложение</label>
+          <select id="blend">
+            <option value="source-over">Обычное</option>
+            <option value="multiply">Умножение</option>
+            <option value="screen">Экран</option>
+            <option value="overlay">Перекрытие</option>
+            <option value="darken">Затемнение</option>
+            <option value="lighten">Осветление</option>
+            <option value="difference">Разница</option>
+          </select>
+          <label for="opacity" class="opacity-label">Непрозрачность <output id="opacity-value">100%</output></label>
+          <input id="opacity" type="range" min="0" max="100" value="100">
+          <button data-action="layer-style">Стиль слоя</button>
+          <button data-action="embed-image">Встроить изображение</button>
+          <button data-action="embed-project">Вложить проект</button>
+          <button data-action="link-image">Связать изображение с файлом</button>
+        </div>
+        <div class="mask-properties">
+          <h2>Маска слоя</h2>
+          <button data-action="mask-add"><span data-icon="mask"></span>Добавить маску</button>
+          <div id="mask-controls" hidden>
+            <div class="mask-targets" role="group" aria-label="Цель редактирования">
+              <button data-action="target-pixels" aria-pressed="true">Пиксели</button>
+              <button data-action="target-mask" aria-pressed="false"><canvas id="mask-preview" width="36" height="26" aria-hidden="true"></canvas>Маска</button>
+            </div>
+            <div class="mask-actions">
+              <button data-action="mask-toggle">Выключить</button>
+              <button data-action="mask-invert">Инверсия</button>
+              <button class="icon-button" data-action="mask-remove" title="Удалить маску" aria-label="Удалить маску"><span data-icon="trash"></span></button>
+            </div>
+          </div>
+          <button data-action="toggle-clipping" aria-pressed="false" aria-describedby="clipping-base">Обтравочная маска</button>
+          <p id="clipping-base" class="mask-note" hidden></p>
+          <button data-action="vector-mask">Векторная маска</button>
+        </div>
+      </section>
+      <section id="adjust-panel" class="panel adjust-panel" hidden>
+        <h2>Трансформация слоя</h2>
+        <label for="layer-rotation">Поворот <output id="rotation-value">0°</output></label>
+        <input id="layer-rotation" type="range" min="-180" max="180" value="0">
+        <label for="layer-scale">Общий масштаб <output id="scale-value">100%</output></label>
+        <input id="layer-scale" type="range" min="10" max="400" value="100">
+        <button data-action="reset-transform">Сбросить поворот, масштаб и наклон</button>
+        <button data-action="flip-x" aria-pressed="false">Отразить по горизонтали</button>
+        <button data-action="flip-y" aria-pressed="false">Отразить по вертикали</button>
+        <details class="precise-transform">
+          <summary>Точные параметры</summary>
+          <form id="precise-form">
+            <div class="field-row">
+              <label>X, px <input name="x" type="number" min="-1000000" max="1000000" required></label>
+              <label>Y, px <input name="y" type="number" min="-1000000" max="1000000" required></label>
+            </div>
+            <div class="field-row">
+              <label>Угол, ° <input name="rotation" type="number" min="-180" max="180" required></label>
+              <label>Наклон, ° <input name="skew" type="number" min="-60" max="60" required></label>
+            </div>
+            <div class="field-row">
+              <label>Ширина, % <input name="scale" type="number" min="10" max="400" required></label>
+              <label>Высота, % <input name="scaleY" type="number" min="10" max="400" required></label>
+            </div>
+            <button type="submit">Применить параметры</button>
+          </form>
+        </details>
+        <h2>Коррекция активного слоя</h2>
+        <label for="brightness">Яркость <output id="brightness-value">0</output></label>
+        <input id="brightness" type="range" min="-100" max="100" value="0">
+        <label for="contrast">Контраст <output id="contrast-value">0</output></label>
+        <input id="contrast" type="range" min="-100" max="100" value="0">
+        <button data-action="apply-adjust">Применить</button>
+        <h2>Эффекты</h2>
+        <button data-action="layer-filters">Фильтры слоя</button>
+        <button data-action="grayscale">Обесцветить</button>
+        <button data-action="invert">Инвертировать цвета</button>
+        <button data-action="blur">Размыть</button>
+        <button data-action="sharpen">Усилить резкость</button>
+        <label for="saturation">Насыщенность <output id="saturation-value">0</output></label>
+        <input id="saturation" type="range" min="-100" max="100" value="0">
+        <button data-action="apply-saturation">Применить насыщенность</button>
+      </section>
+      <section id="history-panel" class="panel" hidden>
+        <h2>Состояния документа</h2>
+        <div id="history-list" class="history-list"></div>
+      </section>
+    </aside>
+  </main>
+  <footer class="status-bar">
+    <div id="status" role="status">Готово</div>
+    <div class="zoom-controls" aria-label="Масштаб">
+      <button class="icon-button" data-action="zoom-out" aria-label="Уменьшить"><span data-icon="minus"></span></button>
+      <button id="zoom-value" data-action="actual" title="Реальный размер">100%</button>
+      <button class="icon-button" data-action="zoom-in" aria-label="Увеличить"><span data-icon="plus"></span></button>
+    </div>
+  </footer>
+  <input id="file" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,.tif,.tiff,.psd,.psb,.plan" hidden>
+  <input id="frame-files" type="file" multiple hidden>
+  <dialog id="new-dialog">
+    <form id="new-form">
+      <h2>Новый документ</h2>
+      <label>Название <input name="name" value="Без названия" maxlength="100" required></label>
+      <div class="field-row">
+        <label>Ширина, px <input name="width" type="number" value="1200" min="1" max="4096" required></label>
+        <label>Высота, px <input name="height" type="number" value="900" min="1" max="4096" required></label>
+      </div>
+      <button type="button" data-action="open-image-sequence">Анимация из файлов</button>
+      <p id="new-sequence-message" class="action-note" role="status" hidden></p>
+      <div class="dialog-actions"><button type="button" data-action="close">Отмена</button><button class="primary" type="submit">Создать</button></div>
+    </form>
+  </dialog>
+  <dialog id="text-dialog" aria-labelledby="text-title">
+    <form id="text-form">
+      <h2 id="text-title">Новый текстовый слой</h2>
+      <label>Текст <textarea name="content" rows="4" maxlength="1000" required autofocus></textarea></label>
+      <div class="field-row">
+        <label>Шрифт <select name="font"></select></label>
+        <label>Размер, px <input name="size" type="number" min="6" max="256" step="1" value="48" required></label>
+      </div>
+      <div class="text-options">
+        <label>Цвет <input name="color" type="color" value="#ffffff"></label>
+        <label><input name="bold" type="checkbox"> Полужирный</label>
+      </div>
+      <p id="text-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button type="button" data-action="close">Отмена</button><button id="submit-text" class="primary" type="submit">Добавить</button></div>
+    </form>
+  </dialog>
+  <dialog id="figure-dialog" aria-labelledby="figure-title">
+    <form id="figure-form">
+      <h2 id="figure-title">Изменить фигуру</h2>
+      <div class="field-row">
+        <label>Ширина, px <input name="width" type="number" min="1" max="4096" required></label>
+        <label>Высота, px <input name="height" type="number" min="1" max="4096" required></label>
+      </div>
+      <div class="text-options">
+        <label><input name="hasFill" type="checkbox"> Заливка</label>
+        <label>Цвет заливки <input name="fill" type="color"></label>
+      </div>
+      <div class="text-options">
+        <label><input name="hasStroke" type="checkbox"> Обводка</label>
+        <label>Цвет обводки <input name="stroke" type="color"></label>
+      </div>
+      <label>Толщина обводки, px <input name="strokeWidth" type="number" min="1" max="256" required></label>
+      <p id="figure-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button type="button" data-action="close">Отмена</button><button class="primary" type="submit">Применить</button></div>
+    </form>
+  </dialog>
+  <dialog id="filters-dialog" aria-labelledby="filters-title">
+    <form id="filters-form">
+      <h2 id="filters-title">Фильтры слоя</h2>
+      <label class="toggle-label"><input name="enabled" type="checkbox" checked> Применять фильтры</label>
+      <label>Размытие, px <output id="filter-blur">0</output><input name="blur" type="range" min="0" max="24" value="0"></label>
+      <label>Резкость, % <output id="filter-sharpen">0</output><input name="sharpen" type="range" min="0" max="100" value="0"></label>
+      <label>Шум, % <output id="filter-noise">0</output><input name="noise" type="range" min="0" max="100" value="0"></label>
+      <div class="dialog-actions"><button type="button" data-action="close">Отмена</button><button class="primary" type="submit">Применить</button></div>
+    </form>
+  </dialog>
+  <dialog id="style-dialog" aria-labelledby="style-title">
+    <form id="style-form">
+      <h2 id="style-title">Стиль слоя</h2>
+      <label>Эффект <select name="effect">
+        <option value="shadow">Тень</option>
+        <option value="glow">Внешнее свечение</option>
+        <option value="color">Наложение цвета</option>
+        <option value="gradient">Наложение градиента</option>
+        <option value="inner">Внутренняя тень</option>
+        <option value="stroke">Обводка</option>
+        <option value="bevel">Рельеф</option>
+      </select></label>
+      <label class="style-toggle"><input name="enabled" type="checkbox"> Включить эффект</label>
+      <div id="style-settings">
+        <div class="field-row">
+          <label><span id="style-color-label">Цвет</span><input name="color" type="color"></label>
+          <label data-style-field="endColor" hidden><span id="style-end-color-label">Конечный цвет</span><input name="endColor" type="color"></label>
+        </div>
+        <label class="style-slider">Непрозрачность <output id="style-opacity"></output><input name="opacity" type="range" min="0" max="100" value="55"></label>
+        <label class="style-slider" data-style-field="blur">Размытие <output id="style-blur"></output><input name="blur" type="range" min="0" max="48" value="16"></label>
+        <label class="style-slider" data-style-field="angle" hidden><span id="style-angle-label">Угол</span> <output id="style-angle"></output><input name="angle" type="range" min="-180" max="180" value="45"></label>
+        <label class="style-slider" data-style-field="size" hidden><span id="style-size-label">Толщина</span> <output id="style-size"></output><input name="size" type="range" min="1" max="64" value="4"></label>
+        <div class="field-row" data-style-field="depth" hidden>
+          <label class="style-slider">Глубина <output id="style-depth"></output><input name="depth" type="range" min="1" max="200" value="100"></label>
+          <label class="style-slider">Высота света <output id="style-elevation"></output><input name="elevation" type="range" min="0" max="90" value="40"></label>
+        </div>
+        <label data-style-field="mode" hidden>Форма рельефа <select name="mode">
+          <option value="raised">Выпуклый</option>
+          <option value="recessed">Вдавленный</option>
+        </select></label>
+        <label data-style-field="position" hidden>Положение <select name="position">
+          <option value="outside">Снаружи</option>
+          <option value="inside">Внутри</option>
+          <option value="center">По центру</option>
+        </select></label>
+        <div class="field-row" data-style-field="offsetX">
+          <label class="style-slider">Сдвиг X <output id="style-offsetX"></output><input name="offsetX" type="range" min="-128" max="128" value="9"></label>
+          <label class="style-slider">Сдвиг Y <output id="style-offsetY"></output><input name="offsetY" type="range" min="-128" max="128" value="12"></label>
+        </div>
+      </div>
+      <p id="style-active" class="action-note"></p>
+      <div class="dialog-actions"><button type="button" data-action="close">Отмена</button><button class="primary" type="submit">Применить</button></div>
+    </form>
+  </dialog>
+  <dialog id="draft-dialog" aria-labelledby="draft-title">
+    <form>
+      <h2 id="draft-title">Черновики</h2>
+      <p id="draft-message" role="status"></p>
+      <div id="draft-list" class="history-list"></div>
+      <div class="dialog-actions"><button type="button" data-action="close">Закрыть</button></div>
+    </form>
+  </dialog>
+  <dialog id="adjustment-dialog" aria-labelledby="adjustment-title">
+    <form id="adjustment-form">
+      <h2 id="adjustment-title">Корректирующий слой</h2>
+      <label>Яркость <output id="adjust-brightness-value">0</output><input name="brightness" type="range" min="-100" max="100" value="0"></label>
+      <label>Контраст <output id="adjust-contrast-value">0</output><input name="contrast" type="range" min="-100" max="100" value="0"></label>
+      <label>Насыщенность <output id="adjust-saturation-value">0</output><input name="saturation" type="range" min="-100" max="100" value="0"></label>
+      <details>
+        <summary>Уровни</summary>
+        <label>Чёрная точка <output id="adjust-black-value">0</output><input name="black" type="range" min="0" max="254" value="0"></label>
+        <label>Белая точка <output id="adjust-white-value">255</output><input name="white" type="range" min="1" max="255" value="255"></label>
+        <label>Гамма <output id="adjust-gamma-value">1</output><input name="gamma" type="range" min="0.1" max="3" step="0.01" value="1"></label>
+      </details>
+      <details>
+        <summary>Кривые RGB</summary>
+        <svg class="curve-chart" viewBox="0 0 255 255" preserveAspectRatio="none" aria-hidden="true">
+          <path d="M0 255L255 0" stroke="#596372" stroke-width="2" fill="none"/>
+          <polyline id="curve-preview" stroke="#a1f4da" stroke-width="3" fill="none" vector-effect="non-scaling-stroke"/>
+        </svg>
+        <label>Тени <output id="adjust-curve1-value">64</output><input name="curve1" type="range" min="0" max="255" value="64"></label>
+        <label>Полутона <output id="adjust-curve2-value">128</output><input name="curve2" type="range" min="0" max="255" value="128"></label>
+        <label>Света <output id="adjust-curve3-value">192</output><input name="curve3" type="range" min="0" max="255" value="192"></label>
+      </details>
+      <details>
+        <summary>Кривые по каналам</summary>
+        <div id="channel-controls"></div>
+      </details>
+      <details>
+        <summary>Цветовой тон, насыщенность, светлота (HSL)</summary>
+        <label>Диапазон цветов
+          <select name="hsl-range" id="hsl-range">
+            <option value="all">Все цвета</option>
+            <option value="red">Красные</option>
+            <option value="yellow">Жёлтые</option>
+            <option value="green">Зелёные</option>
+            <option value="cyan">Голубые</option>
+            <option value="blue">Синие</option>
+            <option value="magenta">Пурпурные</option>
+          </select>
+        </label>
+        <label>Цветовой тон <output id="hsl-hue-value">0°</output><input name="hsl-hue" type="range" min="-180" max="180" value="0"></label>
+        <label>Насыщенность HSL <output id="hsl-saturation-value">0</output><input name="hsl-saturation" type="range" min="-100" max="100" value="0"></label>
+        <label>Светлота <output id="hsl-lightness-value">0</output><input name="hsl-lightness" type="range" min="-100" max="100" value="0"></label>
+      </details>
+      <details>
+        <summary>Баланс белого и цвета</summary>
+        <label>Температура <output id="balance-temperature-value">0</output><input name="balance-temperature" type="range" min="-100" max="100" value="0"></label>
+        <label>Оттенок <output id="balance-tint-value">0</output><input name="balance-tint" type="range" min="-100" max="100" value="0"></label>
+        <label>Диапазон цветового баланса
+          <select name="balance-range" id="balance-range">
+            <option value="shadows">Тени</option><option value="midtones">Полутона</option><option value="highlights">Света</option>
+          </select>
+        </label>
+        <label>Голубой / Красный <output id="balance-red-value">0</output><input name="balance-red" type="range" min="-100" max="100" value="0"></label>
+        <label>Пурпурный / Зелёный <output id="balance-green-value">0</output><input name="balance-green" type="range" min="-100" max="100" value="0"></label>
+        <label>Жёлтый / Синий <output id="balance-blue-value">0</output><input name="balance-blue" type="range" min="-100" max="100" value="0"></label>
+        <label class="preserve-light"><input name="balance-preserve" type="checkbox" checked> Сохранять яркость</label>
+      </details>
+      <div class="dialog-actions"><button type="button" data-action="close">Отмена</button><button class="primary" type="submit">Применить</button></div>
+    </form>
+  </dialog>
+  <dialog id="vector-dialog" aria-labelledby="vector-title">
+    <form>
+      <h2 id="vector-title">Векторная маска</h2>
+      <p id="vector-hint" class="action-note">Щёлкайте по холсту, чтобы добавлять узлы. Перетаскивайте узлы и ручки кривых. Контур замыкается после третьего узла.</p>
+      <div class="vector-actions">
+        <button type="button" value="rectangle">Прямоугольник</button>
+        <button type="button" value="ellipse">Эллипс</button>
+        <button type="button" value="new">Новый контур</button>
+        <select name="contour" aria-label="Активный контур"></select>
+      </div>
+      <canvas width="640" height="356" tabindex="0" aria-label="Контуры маски" aria-describedby="vector-hint"></canvas>
+      <div class="vector-actions">
+        <button type="button" value="smooth">Сгладить узел</button>
+        <button type="button" value="remove-anchor">Удалить узел</button>
+        <button type="button" value="remove-contour">Удалить контур</button>
+      </div>
+      <div class="vector-actions">
+        <label class="grid-check"><input name="enabled" type="checkbox" checked> Включена</label>
+        <label class="grid-check"><input name="inverted" type="checkbox"> Инвертировать</label>
+      </div>
+      <div class="dialog-actions"><button type="button" data-action="close">Отмена</button><button class="primary" type="submit" value="apply">Применить</button></div>
+    </form>
+  </dialog>
+  <dialog id="composition-dialog" aria-labelledby="composition-title">
+    <form id="composition-form">
+      <h2 id="composition-title">Варианты монтажа</h2>
+      <label>Вариант <select name="entry"></select></label>
+      <label>Имя <input name="name" maxlength="100" required></label>
+      <p class="action-note">Вариант сохраняет видимость, положение, трансформации и наложение слоёв, а также видимость групп.</p>
+      <label id="composition-preview-field" class="composition-preview-field" hidden><input type="checkbox" name="preview"> Показать на холсте</label>
+      <div id="composition-actions" class="dialog-controls" hidden>
+        <button type="button" data-action="apply-composition">Применить вариант</button>
+        <button type="button" data-action="recapture-composition">Записать текущий вид</button>
+        <button type="button" data-action="remove-composition">Удалить</button>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" data-action="close">Закрыть</button>
+        <button id="save-composition" class="primary" type="submit">Сохранить вариант</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="timeline-dialog" aria-labelledby="timeline-title">
+    <form id="timeline-form">
+      <h2 id="timeline-title">Кадры анимации</h2>
+      <fieldset id="timeline-inputs">
+        <div id="timeline-frames" role="listbox" aria-label="Порядок кадров" aria-orientation="horizontal" aria-multiselectable="true"
+          aria-description="Shift выбирает диапазон, Ctrl выбирает отдельные кадры, Ctrl+A выбирает все."></div>
+        <div id="timeline-clock" hidden>
+          <button type="button" data-timeline="rewind">В начало</button>
+          <input type="range" name="position" min="0" max="0" step="1" value="0" aria-label="Позиция воспроизведения">
+          <span id="timeline-time"></span>
+        </div>
+        <div class="dialog-controls">
+          <button type="button" data-timeline="earlier">Раньше</button>
+          <button type="button" data-timeline="later">Позже</button>
+          <button type="button" data-timeline="duplicate">Дублировать</button>
+          <button type="button" data-timeline="remove">Удалить</button>
+          <button type="button" data-timeline="import">Импорт из файлов</button>
+          <button type="button" data-timeline="reverse" title="Обратить порядок выделенных кадров">Обратить порядок</button>
+          <button type="button" data-timeline="return">Обратный ход</button>
+          <button type="button" data-timeline="capture" title="Записать состояние слоёв открытого документа">Снимок слоёв</button>
+        </div>
+        <input name="images" type="file" multiple hidden>
+        <div class="field-row">
+          <label>Вариант монтажа <select name="source"></select></label>
+          <button type="button" data-timeline="add">Добавить кадр</button>
+          <button type="button" data-timeline="replace" title="Заменить изображение выбранных кадров">Заменить</button>
+        </div>
+        <label><span class="timeline-delay-label">Длительность, мс <span id="timeline-selection" role="status" hidden></span></span>
+          <input name="delay" type="number" min="20" max="60000" required></label>
+        <details id="timeline-retime" class="timeline-details" hidden>
+          <summary>Общее время выделенных кадров</summary>
+          <div class="field-row">
+            <label>Время, мс <input name="retime-total" type="number" step="1" required disabled></label>
+            <label>Распределение <select name="retime-mode">
+              <option value="proportional">Пропорционально</option>
+              <option value="even">Поровну</option>
+            </select></label>
+          </div>
+          <button type="button" data-timeline="retime">Применить время</button>
+        </details>
+        <details id="timeline-transition" class="timeline-details">
+          <summary>Плавный переход</summary>
+          <div class="field-row">
+            <label>Промежуточных кадров <input name="transition-count" type="number" min="1" max="24" step="1" value="4"></label>
+          </div>
+          <div class="field-row">
+            <label>Тип перехода <select name="transition-kind">
+              <option value="blend">Смешивание кадров</option>
+              <option value="motion">Движение слоёв</option>
+            </select></label>
+          </div>
+          <div class="field-row">
+            <label>Темп <select name="transition-easing">
+              <option value="linear">Равномерно</option>
+              <option value="ease-in">Ускорение</option>
+              <option value="ease-out">Замедление</option>
+              <option value="smooth">Плавный старт и финиш</option>
+            </select></label>
+            <label>Время <select name="transition-timing">
+              <option value="extend">Добавить время</option>
+              <option value="preserve">Сохранить длительность</option>
+            </select></label>
+          </div>
+          <button type="button" data-timeline="transition">Вставить переход</button>
+          <p id="timeline-transition-note" class="action-note" role="status" hidden></p>
+        </details>
+        <label class="timeline-loop"><input name="loop" type="checkbox" checked> Повторять анимацию</label>
+        <label id="timeline-plays" hidden>Число проигрываний <input name="plays" type="number" min="1" max="4294967295" step="1" required value="1" disabled></label>
+      </fieldset>
+      <p id="timeline-import-note" class="action-note" role="status" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" data-timeline="play">Воспроизвести</button>
+        <button type="button" data-action="close">Отмена</button>
+        <button class="primary" type="submit">Сохранить кадры</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="saved-selection-dialog" aria-labelledby="saved-selection-title">
+    <form id="saved-selection-form">
+      <h2 id="saved-selection-title">Сохранённые выделения</h2>
+      <label>Выделение <select name="entry"></select></label>
+      <label>Имя <input name="name" maxlength="100" required></label>
+      <p id="saved-selection-note" class="action-note" role="status" hidden></p>
+      <div class="field-row">
+        <button type="button" data-action="load-selection">Загрузить</button>
+        <button type="button" data-action="remove-selection">Удалить</button>
+      </div>
+      <div class="dialog-actions"><button type="button" data-action="close">Закрыть</button><button class="primary" type="submit">Сохранить текущее</button></div>
+    </form>
+  </dialog>
+  <dialog id="selection-resize-dialog" aria-labelledby="selection-resize-title">
+    <form id="selection-resize-form">
+      <h2 id="selection-resize-title">Граница выделения</h2>
+      <label>Действие <select name="change"><option value="grow">Расширить</option><option value="shrink">Сузить</option></select></label>
+      <label>Величина, px <input name="radius" type="number" min="1" max="64" value="2" required></label>
+      <div class="dialog-actions"><button type="button" data-action="close">Отмена</button><button class="primary" type="submit">Применить</button></div>
+    </form>
+  </dialog>
+  <dialog id="selection-mask-dialog" aria-labelledby="selection-mask-title">
+    <form id="selection-mask-form">
+      <h2 id="selection-mask-title">Маска из выделения</h2>
+      <label>Растушёвка, px <input name="radius" type="number" min="0" max="64" step="1" value="0" required></label>
+      <div class="dialog-actions"><button type="button" data-action="close">Отмена</button><button class="primary" type="submit">Создать маску</button></div>
+    </form>
+  </dialog>
+  <dialog id="group-dialog" aria-labelledby="group-title">
+    <form id="group-form">
+      <h2 id="group-title"></h2>
+      <label>Имя группы <input name="name" maxlength="100" required autofocus></label>
+      <label>Родительская группа <select name="parent"></select></label>
+      <label>Наложение группы <select name="blend" aria-describedby="group-scope">
+        <option value="pass-through">Сквозное</option>
+        <option value="source-over">Обычное</option>
+        <option value="multiply">Умножение</option>
+        <option value="screen">Экран</option>
+        <option value="overlay">Перекрытие</option>
+        <option value="darken">Затемнение</option>
+        <option value="lighten">Осветление</option>
+        <option value="difference">Разница</option>
+      </select></label>
+      <p id="group-scope" class="action-note"></p>
+      <label id="group-opacity-control">Непрозрачность группы <output id="group-opacity-value">100%</output><input name="opacity" type="range" min="0" max="100" value="100"></label>
+      <label>Маска группы <select name="mask-source" aria-describedby="group-mask-error"></select></label>
+      <label id="group-mask-toggle" class="grid-check" hidden><input name="mask-enabled" type="checkbox"> Маска включена</label>
+      <p id="group-mask-error" class="action-note" role="status" hidden></p>
+      <div class="dialog-actions"><button type="button" data-action="close">Отмена</button><button class="primary" type="submit">Применить</button></div>
+    </form>
+  </dialog>
+  <dialog id="brush-dialog" aria-labelledby="brush-title">
+    <form id="brush-form">
+      <h2 id="brush-title">Настройки кисти</h2>
+      <label>Жёсткость, % <input name="hardness" type="number" min="0" max="100" required></label>
+      <label>Непрозрачность, % <input name="opacity" type="number" min="1" max="100" required></label>
+      <label class="grid-check"><input name="pressure" type="checkbox"> Размер зависит от нажима пера</label>
+      <div class="dialog-actions"><button type="button" data-action="close">Отмена</button><button class="primary" type="submit">Применить</button></div>
+    </form>
+  </dialog>
+  <dialog id="grid-dialog" aria-labelledby="grid-title">
+    <form id="grid-form">
+      <h2 id="grid-title">Разметка</h2>
+      <details>
+        <summary>Сетка</summary>
+        <label class="grid-check"><input name="visible" type="checkbox"> Показывать сетку</label>
+        <label class="grid-check"><input name="snap" type="checkbox"> Привязывать сдвиг слоёв к сетке</label>
+        <label>Шаг сетки, px <input name="step" type="number" min="4" max="1024" value="64" required></label>
+      </details>
+      <label class="grid-check"><input name="rulers" type="checkbox"> Показывать линейки</label>
+      <label class="grid-check"><input name="guides-visible" type="checkbox"> Показывать направляющие</label>
+      <label class="grid-check"><input name="guides-snap" type="checkbox"> Привязывать края и центры слоёв</label>
+      <p class="action-note">Перетащите линию с линейки. В режиме «Сдвиг» Ctrl позволяет переместить существующую направляющую.</p>
+      <label>Направляющая <select name="guide"></select></label>
+      <div class="field-row">
+        <label>Ориентация <select name="axis">
+          <option value="x">Вертикальная</option>
+          <option value="y">Горизонтальная</option>
+        </select></label>
+        <label>Координата, px <input name="position" type="number" min="0" step="1"></label>
+      </div>
+      <div class="dialog-controls">
+        <button type="button" data-action="save-guide">Добавить направляющую</button>
+        <button type="button" data-action="guides-from-selection">По краям выделения</button>
+        <button type="button" data-action="remove-guide" hidden>Удалить</button>
+      </div>
+      <p id="guide-message" class="action-note" role="status" hidden></p>
+      <div class="dialog-actions"><button type="button" data-action="close">Отмена</button><button class="primary" type="submit">Применить</button></div>
+    </form>
+  </dialog>
+  <dialog id="resize-dialog" aria-labelledby="resize-title">
+    <form id="resize-form">
+      <h2 id="resize-title">Размер холста</h2>
+      <div class="field-row">
+        <label>Ширина, px <input name="width" type="number" min="1" max="4096" required></label>
+        <label>Высота, px <input name="height" type="number" min="1" max="4096" required></label>
+      </div>
+      <label>Привязка <select name="anchor">
+        <option value="center">По центру</option>
+        <option value="origin">Верхний левый угол</option>
+      </select></label>
+      <div class="dialog-actions"><button type="button" data-action="close">Отмена</button><button class="primary" type="submit">Применить</button></div>
+    </form>
+  </dialog>
+  <dialog id="region-dialog" aria-labelledby="region-title">
+    <form id="region-form">
+      <h2 id="region-title">Области экспорта</h2>
+      <label>Область <select name="region"></select></label>
+      <label>Имя файла <input name="name" maxlength="100" required></label>
+      <div class="field-row">
+        <label>X, px <input name="x" type="number" min="0" max="4095" required></label>
+        <label>Y, px <input name="y" type="number" min="0" max="4095" required></label>
+      </div>
+      <div class="field-row">
+        <label>Ширина, px <input name="width" type="number" min="1" max="4096" required></label>
+        <label>Высота, px <input name="height" type="number" min="1" max="4096" required></label>
+      </div>
+      <div class="field-row">
+        <button type="button" data-action="region-selection">Из выделения</button><button type="button" data-action="region-show">Показать на холсте</button>
+      </div>
+      <button type="button" data-action="region-export">Скачать PNG области</button>
+      <p id="region-error" role="status" class="action-note" hidden></p>
+      <div class="dialog-actions"><button type="button" data-action="region-remove" hidden>Удалить</button><button type="button" data-action="close">Закрыть</button><button class="primary" type="submit">Сохранить область</button></div>
+    </form>
+  </dialog>
+  <dialog id="print-dialog" aria-labelledby="print-title">
+    <form>
+      <h2 id="print-title">Печать изображения</h2>
+      <div class="field-row">
+        <label>Бумага <select name="paper"><option>A4</option><option>A3</option><option value="letter">Letter</option></select></label>
+        <label>Ориентация <select name="orientation"><option value="portrait">Книжная</option><option value="landscape">Альбомная</option></select></label>
+        <label>Поля, мм <input name="margin" type="number" min="0" max="40" value="10" required></label>
+      </div>
+      <div class="print-sheet"><canvas aria-label="Предпросмотр страницы"></canvas></div>
+      <output aria-label="Размер изображения на странице"></output>
+      <div class="dialog-actions"><button type="button" data-action="close">Закрыть</button><button class="primary" type="submit">Открыть печать</button></div>
+    </form>
+  </dialog>
+  <section id="print-output" aria-hidden="true"><canvas></canvas></section>
+  <dialog id="export-dialog" aria-labelledby="export-title">
+    <form id="export-form">
+      <h2 id="export-title">Экспорт изображения</h2>
+      <label>Формат
+        <select name="format">
+          <option value="png">PNG · прозрачность</option>
+          <option value="apng">APNG · анимация</option>
+          <option value="animated-webp">WebP · анимация</option>
+          <option value="gif">GIF · анимация</option>
+          <option value="sprite-sheet">PNG · лист кадров</option>
+          <option value="zip-frames">ZIP · последовательность кадров в PNG</option>
+          <option value="jpeg">JPEG · белый фон</option>
+          <option value="webp">WebP · прозрачность</option>
+          <option value="tiff">TIFF · прозрачность</option>
+          <option value="psd">PSD · слои</option>
+          <option value="psd-flat">PSD · сведённое изображение</option>
+          <option value="psb">PSB · слои</option>
+          <option value="psb-flat">PSB · сведённое изображение</option>
+          <option value="zip-documents">ZIP · открытые документы в PNG</option>
+          <option value="zip-layers">ZIP · видимые слои в PNG</option>
+          <option value="zip-regions">ZIP · области экспорта в PNG</option>
+          <option value="zip-compositions">ZIP · варианты монтажа в PNG</option>
+        </select>
+      </label>
+      <label id="export-scale-control">Масштаб, % <input name="scale" type="number" min="1" max="400" value="100" required></label>
+      <label id="export-quality-control" hidden>Качество, % <input name="quality" type="range" min="1" max="100" value="92"></label>
+      <section id="export-frame-range" class="field-row" aria-label="Диапазон экспорта" hidden>
+        <label>Первый кадр <input name="first-frame" type="number" min="1" step="1" value="1" required disabled></label>
+        <label>Последний кадр <input name="last-frame" type="number" min="1" step="1" value="1" required disabled></label>
+      </section>
+      <output id="export-dimensions"></output>
+      <section id="sheet-controls" hidden>
+        <div class="field-row">
+          <label>Столбцов <input name="columns" type="number" min="1" step="1" required disabled></label>
+          <label>Промежуток, px <input name="gap" type="number" min="0" max="128" step="1" value="0" required disabled></label>
+        </div>
+        <label class="sheet-manifest"><input name="manifest" type="checkbox"> Упаковать PNG и координаты кадров в ZIP</label>
+      </section>
+      <p id="export-note" class="action-note" hidden></p>
+      <div class="dialog-actions"><button type="button" data-action="close">Отмена</button><button class="primary" type="submit">Скачать</button></div>
+    </form>
+  </dialog>
+</body>
+</html>

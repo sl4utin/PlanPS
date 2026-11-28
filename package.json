@@ -1,0 +1,17 @@
+{
+  "name": "plan-raster-editor",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "node --check src/main.js && node --check src/engine/document.js && node --check src/engine/groups.js && node --check src/engine/compositions.js && node --check src/engine/animation.js && node --check src/engine/apng.js && node --check src/engine/webp.js && node --check src/engine/gif.js && node --check src/engine/guides.js && node --check src/engine/regions.js && node --check src/engine/selection.js && node --check src/engine/clipping.js && node --check src/engine/vector.js && node --check src/engine/styles.js && node --check src/engine/stroke.js && node --check src/engine/bevel.js && node --check src/engine/filters.js && node --check src/engine/geometry.js && node --check src/engine/hsl.js && node --check src/engine/tone.js && node --check src/engine/raster.js && node --check src/engine/balance.js && node --check src/engine/tiff.js && node --check src/engine/photoshop.js && node --check src/engine/archive.js && node --check src/engine/formats.js && node --check src/engine/figure.js && node --check src/engine/text.js && node --check src/engine/sample.js && node --check src/ui/icons.js && node --check src/ui/vector.js && node --check src/ui/platform.js && node --check src/ui/links.js && node --check src/ui/print.js && node --check src/ui/frames.js && node --check src/ui/timeline.js && node --check src/ui/recovery.js"
+  }
+}
+
+
+
+
+
+
+
+
+
