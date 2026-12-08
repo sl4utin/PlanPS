@@ -703,6 +703,15 @@
       </fieldset>
       <p id="timeline-import-note" class="action-note" role="status" hidden></p>
       <div class="dialog-actions">
+        <button type="button" class="icon-button" data-timeline="undo" aria-label="Отменить правку шкалы"
+          title="Отменить правку шкалы (Ctrl+Z)" aria-keyshortcuts="Control+Z Meta+Z" disabled>
+          <span data-icon="undo"></span>
+        </button>
+        <button type="button" class="icon-button" data-timeline="redo" aria-label="Повторить правку шкалы"
+          title="Повторить правку шкалы (Ctrl+Shift+Z)"
+          aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Shift+Z" disabled>
+          <span data-icon="redo"></span>
+        </button>
         <button type="button" data-timeline="play">Воспроизвести</button>
         <button type="button" data-action="close">Отмена</button>
         <button class="primary" type="submit">Сохранить кадры</button>

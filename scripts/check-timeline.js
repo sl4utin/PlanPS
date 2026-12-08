@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { animationPlaybackTime, frameAtTime, frameEndTimes } from '../src/engine/animation.js';
+import { DocumentHistory } from '../src/engine/document.js';
 
 const ends = frameEndTimes([37, 120, 45, 80].map(delay => ({ delay })));
 assert.deepEqual(ends, [37, 157, 202, 282]);
@@ -16,3 +17,24 @@ for (const [elapsed, repeats, time] of [[36.8, 1, 36], [282, 1, 282], [282, 2, 0
 assert.equal(animationPlaybackTime(0, 0, 0), 0);
 
 console.log('Checked timeline boundaries, wrapping playback and finite repetitions.');
+
+const draft = (index, surface) => ({ index, layers: surface ? [{ surface }] : [], groups: [], selections: [] });
+const shared = { width: 4096, height: 4096 };
+const history = new DocumentHistory(draft(0, shared));
+for (let index = 1; index <= 45; index++) history.commit(draft(index, shared));
+assert.equal(history.past.length, 40);
+for (let step = 0; step < 40; step++) history.undo();
+assert.equal(history.state.index, 5);
+for (let step = 0; step < 40; step++) history.redo();
+assert.equal(history.state.index, 45);
+
+const large = new DocumentHistory(draft(0, { width: 4096, height: 4096 }));
+large.commit(draft(1, { width: 4096, height: 2048 }));
+large.commit(draft(2, { width: 2048, height: 2048 }));
+large.commit(draft(3));
+assert.deepEqual(large.past.map(state => state.index), [1, 2]);
+large.undo();
+large.commit(draft(4));
+assert.deepEqual(large.future, []);
+
+console.log('Checked the shared history depth, distinct raster budget and redo branching.');

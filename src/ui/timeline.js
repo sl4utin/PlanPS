@@ -3,6 +3,7 @@ import {
   MAX_FRAME_DELAY, MAX_FRAMES, MIN_FRAME_DELAY, retimeFrameDelays, validFrameDelay,
 } from '../engine/animation.js';
 import { captureComposition, MAX_COMPOSITIONS } from '../engine/compositions.js';
+import { DocumentHistory } from '../engine/document.js';
 import { availableImageFrames, frameImageTypes, insertImageFrames } from '../engine/formats.js';
 import { createFrameStrip } from './frames.js';
 
@@ -43,8 +44,14 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
   const importNote = dialog.querySelector('#timeline-import-note');
   const selectionNote = dialog.querySelector('#timeline-selection');
   const submit = form.querySelector('button[type="submit"]');
+  const undo = button('undo');
+  const redo = button('redo');
   images.accept = frameImageTypes;
   let draft;
+  let history;
+  let editingField = null;
+  let historicalLoop = true;
+  let historicalPlays = 1;
   let pendingImport;
   let frames = [];
   let ends = [];
@@ -129,6 +136,51 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
     inputs.disabled = loading;
     submit.disabled = loading;
     button('play').disabled = loading || !frames.length;
+    syncHistory();
+  }
+
+  function snapshot() {
+    return { ...draft, draft, frames: [...frames], selected, anchor, chosen: [...chosen],
+      sourceId: source.value, loop: historicalLoop, plays: historicalPlays };
+  }
+
+  function beginChange() {
+    stop();
+    return snapshot();
+  }
+
+  function syncHistory() {
+    undo.disabled = Boolean(pendingImport) || !history?.past.length;
+    redo.disabled = Boolean(pendingImport) || !history?.future.length;
+  }
+
+  function recordChange(previous, field = null) {
+    const next = snapshot();
+    if (field && field === editingField) history.state = next;
+    else history.commit(next, previous);
+    editingField = field;
+    syncHistory();
+  }
+
+  function historyStep(direction) {
+    if (pendingImport || !history || !(direction === 'undo' ? history.past.length : history.future.length)) return;
+    stop();
+    editingField = null;
+    history[direction]();
+    const next = history.state;
+    const changedSources = draft !== next.draft;
+    draft = next.draft;
+    frames = [...next.frames];
+    historicalLoop = loop.checked = next.loop;
+    historicalPlays = next.plays;
+    plays.value = next.plays;
+    syncLoop();
+    if (changedSources) syncSources(next.sourceId);
+    else source.value = next.sourceId;
+    showImportNote('');
+    renderList(next.selected, next.chosen);
+    anchor = next.anchor;
+    syncHistory();
   }
 
   function setTime(time, index) {
@@ -291,7 +343,7 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
 
   function dropFrames(index, target) {
     if (index < 0 || target < 0 || chosen.has(target) || pendingImport) return;
-    stop();
+    const previous = beginChange();
     const moving = frames.filter((_, position) => chosen.has(position));
     const remaining = frames.filter((_, position) => !chosen.has(position));
     const at = remaining.indexOf(frames[target]) + Number(index < target);
@@ -299,11 +351,12 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
     remaining.splice(at, 0, ...moving);
     frames = remaining;
     renderList(active, frameRange(at, at + moving.length - 1));
+    recordChange(previous);
   }
 
   function nudgeFrames(step) {
     if (!chosen.size || chosen.has(step < 0 ? 0 : frames.length - 1)) return;
-    stop();
+    const previous = beginChange();
     const indices = selectionOrder();
     if (step > 0) indices.reverse();
     for (const index of indices) {
@@ -311,18 +364,20 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
       [frames[index], frames[target]] = [frames[target], frames[index]];
     }
     renderList(selected + step, indices.map(index => index + step));
+    recordChange(previous);
   }
 
   button('add').addEventListener('click', () => {
     if (!names.has(source.value) || frames.length >= MAX_FRAMES) return;
-    stop();
+    const previous = beginChange();
     const index = selectionEnd() + 1;
     frames.splice(index, 0, { compositionId: source.value, delay: DEFAULT_FRAME_DELAY });
     renderList(index);
+    recordChange(previous);
   });
   button('capture').addEventListener('click', () => {
     if (!canCapture()) return;
-    stop();
+    const previous = beginChange();
     const usedNames = new Set([...names.values()].map(name => name.toLowerCase()));
     let number = draft.compositions.length + 1;
     while (usedNames.has('снимок ' + number)) number++;
@@ -332,54 +387,69 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
     frames.splice(index, 0, { compositionId: composition.id, delay: DEFAULT_FRAME_DELAY });
     syncSources(composition.id);
     renderList(index);
+    recordChange(previous);
   });
   source.addEventListener('change', updateSourceActions);
   button('replace').addEventListener('click', () => {
-    if (!chosen.size || !names.has(source.value)) return;
-    stop();
+    if (button('replace').disabled) return;
+    const previous = beginChange();
     for (const index of chosen) {
       const frame = frames[index];
       if (frame.compositionId === source.value && !frame.mix) continue;
       frames[index] = { compositionId: source.value, delay: frame.delay };
     }
     renderList(selected, chosen);
+    recordChange(previous);
   });
   button('remove').addEventListener('click', () => {
     if (!chosen.size) return;
-    stop();
+    const previous = beginChange();
     const index = Math.min(...chosen);
     frames = frames.filter((_, position) => !chosen.has(position));
     renderList(index);
+    recordChange(previous);
   });
   button('duplicate').addEventListener('click', () => {
     if (!chosen.size || frames.length + chosen.size > MAX_FRAMES) return;
-    stop();
+    const previous = beginChange();
     const index = selectionEnd() + 1;
     const copies = frames.filter((_, position) => chosen.has(position)).map(frame => ({ ...frame }));
     frames.splice(index, 0, ...copies);
     renderList(index, frameRange(index, index + copies.length - 1));
+    recordChange(previous);
   });
   button('reverse').addEventListener('click', () => {
     if (chosen.size < 2) return;
-    stop();
+    const previous = beginChange();
     const indices = selectionOrder();
     const active = frames[selected];
     const reversed = indices.map(index => frames[index]).reverse();
     for (const [offset, index] of indices.entries()) frames[index] = reversed[offset];
     renderList(frames.indexOf(active), indices);
+    recordChange(previous);
   });
   button('return').addEventListener('click', () => {
     if (!canAppendReturn()) return;
-    stop();
+    const previous = beginChange();
     const start = Math.min(...chosen);
     const end = selectionEnd();
     const copies = frames.slice(start + 1, end).reverse().map(frame => ({ ...frame }));
     frames.splice(end + 1, 0, ...copies);
     renderList(end + 1, frameRange(start, end + copies.length));
+    recordChange(previous);
   });
   button('earlier').addEventListener('click', () => nudgeFrames(-1));
   button('later').addEventListener('click', () => nudgeFrames(1));
   button('play').addEventListener('click', play);
+  undo.addEventListener('click', () => historyStep('undo'));
+  redo.addEventListener('click', () => historyStep('redo'));
+  dialog.addEventListener('keydown', event => {
+    if (event.altKey || event.isComposing || !(event.ctrlKey || event.metaKey) ||
+        (event.code !== 'KeyZ' && event.code !== 'KeyY') ||
+        event.target.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+    event.preventDefault();
+    historyStep(event.shiftKey || event.code === 'KeyY' ? 'redo' : 'undo');
+  });
   rewind.addEventListener('click', () => seek(0));
   previous.addEventListener('click', () => stepFrame(-1));
   next.addEventListener('click', () => stepFrame(1));
@@ -398,6 +468,7 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
     const files = Array.from(images.files);
     images.value = '';
     if (!files.length || pendingImport || !dialog.open) return;
+    const previous = beginChange();
     const request = {};
     pendingImport = request;
     const index = selectionEnd() + 1;
@@ -411,6 +482,7 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
       syncSources(imported.frames[0].compositionId);
       renderList(index);
       showImportNote('');
+      recordChange(previous);
     } catch (error) {
       if (pendingImport === request && dialog.open) showImportNote(error.message);
     } finally {
@@ -442,21 +514,30 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
       if (keepDuration) showTransitionNote('Для этого перехода исходному кадру нужно не менее ' + (count + 1) * MIN_FRAME_DELAY + ' мс.');
       return;
     }
+    const previous = snapshot();
     frames.splice(index, 1, transition.start, ...transition.frames);
     renderList(index + 1);
+    recordChange(previous);
   });
   function syncLoop() {
     plays.disabled = loop.checked;
     dialog.querySelector('#timeline-plays').hidden = loop.checked;
   }
   loop.addEventListener('change', () => {
-    stop();
+    if (loop.checked === historicalLoop) return;
+    const previous = beginChange();
+    historicalLoop = loop.checked;
     playbackTime = position.valueAsNumber;
     syncLoop();
+    recordChange(previous);
   });
   plays.addEventListener('input', () => {
     stop();
     playbackTime = position.valueAsNumber;
+    if (plays.disabled || !plays.validity.valid || plays.valueAsNumber === historicalPlays) return;
+    const previous = snapshot();
+    historicalPlays = plays.valueAsNumber;
+    recordChange(previous, plays);
   });
 
   function updateDelays(indices, values) {
@@ -476,24 +557,31 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
     const proportional = retimeMode.value === 'proportional';
     const weights = indices.map(index => proportional ? frames[index].delay : MIN_FRAME_DELAY);
     const delays = retimeFrameDelays(weights, retimeTotal.valueAsNumber);
-    if (!delays) return;
-    stop();
+    if (!delays || delays.every((value, index) => value === frames[indices[index]].delay)) return;
+    const previous = beginChange();
     updateDelays(indices, delays);
     showFrame();
+    recordChange(previous);
   });
   delay.addEventListener('input', () => {
     if (!chosen.size) return;
     stop();
-    if (!validFrameDelay(delay.valueAsNumber)) return;
+    const value = delay.valueAsNumber;
+    if (!validFrameDelay(value) || [...chosen].every(index => frames[index].delay === value)) return;
+    const previous = snapshot();
     delay.required = true;
     delay.placeholder = '';
-    updateDelays([...chosen], Array(chosen.size).fill(delay.valueAsNumber));
+    updateDelays([...chosen], Array(chosen.size).fill(value));
     syncRetime();
     if (restoreSelectedTime()) {
       strip.select(selected, chosen);
       paint(frames[selected], render);
     }
+    recordChange(previous, delay);
   });
+  for (const field of [delay, plays]) {
+    field.addEventListener('blur', () => { if (editingField === field) editingField = null; });
+  }
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (pendingImport || !delay.reportValidity() || !plays.reportValidity()) return;
@@ -509,6 +597,8 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
     stop();
     pendingImport = null;
     draft = null;
+    history = null;
+    editingField = null;
     render = null;
     names.clear();
     frames = [];
@@ -528,8 +618,11 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
     const { animation, compositions } = draft;
     syncSources();
     frames = animation ? [...animation.frames] : compositions.map(({ id }) => ({ compositionId: id, delay: DEFAULT_FRAME_DELAY }));
-    loop.checked = animation?.loop ?? true;
-    plays.value = animation?.plays ?? 1;
+    historicalLoop = loop.checked = animation?.loop ?? true;
+    historicalPlays = animation?.plays ?? 1;
+    plays.value = historicalPlays;
+    history = new DocumentHistory(snapshot());
+    editingField = null;
     syncLoop();
     lockImport(false);
     showImportNote('');
