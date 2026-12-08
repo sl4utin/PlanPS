@@ -1,5 +1,5 @@
 import {
-  animationFrameName, createFrameTransition, DEFAULT_FRAME_DELAY, frameAtTime, frameEndTimes,
+  animationFrameName, animationPlaybackTime, createFrameTransition, DEFAULT_FRAME_DELAY, frameAtTime, frameEndTimes,
   MAX_FRAME_DELAY, MAX_FRAMES, MIN_FRAME_DELAY, retimeFrameDelays, validFrameDelay,
 } from '../engine/animation.js';
 import { captureComposition, MAX_COMPOSITIONS } from '../engine/compositions.js';
@@ -24,6 +24,10 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
   const position = field('position');
   const clock = dialog.querySelector('#timeline-clock');
   const readout = dialog.querySelector('#timeline-time');
+  const rewind = button('rewind');
+  const previous = button('previous');
+  const next = button('next');
+  const finish = button('finish');
   const retime = dialog.querySelector('#timeline-retime');
   const retimeTotal = field('retime-total');
   const retimeMode = field('retime-mode');
@@ -118,6 +122,7 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
     source.replaceChildren(...draft.compositions.map(({ name, id }) => new Option(name, id)));
     if (preferred) source.value = preferred;
     render = createRenderer(draft);
+    strip.clearPreviews();
   }
 
   function lockImport(loading) {
@@ -126,12 +131,17 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
     button('play').disabled = loading || !frames.length;
   }
 
-  function setTime(time) {
+  function setTime(time, index) {
     position.value = time;
     const current = formatTime(time);
     const duration = formatTime(total);
     readout.textContent = current + ' / ' + duration;
-    position.setAttribute('aria-valuetext', current + ' из ' + duration);
+    const frame = index < 0 ? '' : 'Кадр ' + (index + 1) + ' из ' + frames.length + ', ';
+    position.setAttribute('aria-valuetext', frame + current + ' из ' + duration);
+    rewind.disabled = time <= 0;
+    previous.disabled = index <= 0;
+    next.disabled = index < 0 || index >= frames.length - 1;
+    finish.disabled = time >= total;
   }
 
   function updateTiming() {
@@ -143,7 +153,7 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
 
   function previewAt(time) {
     const index = frameAtTime(ends, time);
-    setTime(time);
+    setTime(time, index);
     if (index === playhead) return;
     playhead = index;
     strip.playhead(index);
@@ -155,7 +165,7 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
     playhead = -1;
     strip.playhead(-1);
     playbackTime = ends[selected - 1] ?? 0;
-    setTime(playbackTime);
+    setTime(playbackTime, selected);
     return showSelection;
   }
 
@@ -237,6 +247,19 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
     button('play').textContent = 'Воспроизвести';
   }
 
+  function seek(time) {
+    if (!total) return;
+    stop();
+    playbackTime = time;
+    previewAt(time);
+  }
+
+  function stepFrame(step) {
+    const target = frameAtTime(ends, position.valueAsNumber) + step;
+    if (target < 0 || target >= frames.length) return;
+    seek(ends[target - 1] ?? 0);
+  }
+
   function play() {
     if (playing) {
       stop();
@@ -250,17 +273,17 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
     playing = true;
     strip.pause(true);
     button('play').textContent = 'Пауза';
-    previewAt(Math.floor(offset % total));
+    previewAt(animationPlaybackTime(offset, total, repetitions));
     function tick(now) {
       if (!dialog.open) return;
       const elapsed = offset + Math.max(0, now - start);
       playbackTime = elapsed;
-      if (repetitions && elapsed / total >= repetitions) {
-        previewAt(total);
+      const time = animationPlaybackTime(elapsed, total, repetitions);
+      previewAt(time);
+      if (time === total) {
         stop();
         return;
       }
-      previewAt(Math.floor(elapsed % total));
       timer = requestAnimationFrame(tick);
     }
     timer = requestAnimationFrame(tick);
@@ -357,15 +380,15 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
   button('earlier').addEventListener('click', () => nudgeFrames(-1));
   button('later').addEventListener('click', () => nudgeFrames(1));
   button('play').addEventListener('click', play);
-  button('rewind').addEventListener('click', () => {
-    stop();
-    playbackTime = 0;
-    previewAt(0);
-  });
-  position.addEventListener('input', () => {
-    stop();
-    playbackTime = position.valueAsNumber;
-    previewAt(playbackTime);
+  rewind.addEventListener('click', () => seek(0));
+  previous.addEventListener('click', () => stepFrame(-1));
+  next.addEventListener('click', () => stepFrame(1));
+  finish.addEventListener('click', () => seek(total));
+  position.addEventListener('input', () => seek(position.valueAsNumber));
+  position.addEventListener('keydown', event => {
+    if (event.key !== 'PageUp' && event.key !== 'PageDown') return;
+    event.preventDefault();
+    stepFrame(event.key === 'PageUp' ? -1 : 1);
   });
   button('import').addEventListener('click', () => {
     stop();
@@ -473,7 +496,7 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
   });
   form.addEventListener('submit', event => {
     event.preventDefault();
-    if (pendingImport) return;
+    if (pendingImport || !delay.reportValidity() || !plays.reportValidity()) return;
     const count = plays.valueAsNumber;
     const hasTimeline = frames.length || draft.animation || draft.compositions.length;
     const animation = hasTimeline ? { loop: loop.checked, ...(loop.checked || count === 1 ? {} : { plays: count }), frames: [...frames] } : null;
@@ -494,6 +517,7 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
     playhead = -1;
     strip.playhead(-1);
     strip.setFrames(frames, frameName);
+    strip.clearPreviews();
     restore();
   });
 

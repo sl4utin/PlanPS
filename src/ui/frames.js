@@ -1,6 +1,11 @@
 const previewWidth = 192;
 const previewHeight = 120;
+const previewLimit = 32;
 const frameSteps = { ArrowLeft: -1, ArrowUp: -1, ArrowRight: 1, ArrowDown: 1 };
+
+function previewKey({ compositionId, mix }) {
+  return JSON.stringify(mix ? [compositionId, mix.compositionId, mix.weight, mix.kind ?? 'blend'] : [compositionId]);
+}
 
 function createCard() {
   const card = document.createElement('button');
@@ -39,29 +44,49 @@ export function createFrameStrip(strip, { render, onRenderError, onSelect, onSel
   let drawing = false;
   let revision = 0;
   let timer = 0;
-  const pending = new Set();
+  const pending = new Map();
+  const previews = new Map();
   const indexOf = target => Number(target.closest('.frame-card')?.dataset.index ?? -1);
 
   function schedule() {
     if (!drawing && !timer && !paused && pending.size) timer = requestAnimationFrame(draw);
   }
 
+  function cancelDraw() {
+    revision++;
+    cancelAnimationFrame(timer);
+    timer = 0;
+  }
+
   async function draw() {
     timer = 0;
     if (paused || !pending.size) return;
-    const entry = pending.values().next().value;
+    const [entry, request] = pending.entries().next().value;
     const currentRevision = revision;
-    const isCurrent = () => currentRevision === revision && !paused && pending.has(entry);
+    const isCurrent = () => currentRevision === revision && !paused && pending.get(entry) === request;
+    const key = previewKey(entry.frame);
+    const cached = previews.get(key);
     drawing = true;
     try {
-      const image = await render(entry.frame, isCurrent);
-      if (!image || !isCurrent()) return;
-      const scale = Math.min(previewWidth / image.width, previewHeight / image.height);
-      const width = Math.max(1, Math.round(image.width * scale));
-      const height = Math.max(1, Math.round(image.height * scale));
+      const image = cached ?? await render(entry.frame, isCurrent);
+      if (!isCurrent()) return;
+      if (!image) {
+        pending.delete(entry);
+        return;
+      }
       const context = entry.preview.getContext('2d');
-      context.imageSmoothingQuality = 'high';
-      context.drawImage(image, (previewWidth - width) / 2, (previewHeight - height) / 2, width, height);
+      if (cached) {
+        context.drawImage(cached, 0, 0);
+      } else {
+        const scale = Math.min(previewWidth / image.width, previewHeight / image.height);
+        const width = Math.max(1, Math.round(image.width * scale));
+        const height = Math.max(1, Math.round(image.height * scale));
+        context.imageSmoothingQuality = 'high';
+        context.drawImage(image, (previewWidth - width) / 2, (previewHeight - height) / 2, width, height);
+      }
+      previews.delete(key);
+      previews.set(key, cached ?? entry.preview);
+      if (previews.size > previewLimit) previews.delete(previews.keys().next().value);
       entry.ready = true;
       observer.unobserve(entry.card);
       pending.delete(entry);
@@ -80,8 +105,11 @@ export function createFrameStrip(strip, { render, onRenderError, onSelect, onSel
     for (const { target, isIntersecting } of changes) {
       const entry = entries[indexOf(target)];
       if (!entry || entry.card !== target || entry.ready) continue;
-      if (isIntersecting) pending.add(entry);
-      else pending.delete(entry);
+      if (isIntersecting) {
+        if (!pending.has(entry)) pending.set(entry, {});
+      } else {
+        pending.delete(entry);
+      }
     }
     schedule();
   }, { root: strip });
@@ -178,12 +206,11 @@ export function createFrameStrip(strip, { render, onRenderError, onSelect, onSel
       observer.disconnect();
       observer.takeRecords();
       pending.clear();
-      revision++;
-      cancelAnimationFrame(timer);
-      timer = 0;
+      cancelDraw();
       const previous = new Map(entries.map(entry => [entry.frame, entry]));
       entries = frames.map((frame, index) => {
         const entry = previous.get(frame) ?? createCard();
+        previous.delete(frame);
         updateCard(entry, frame, index, nameOf(frame));
         return entry;
       });
@@ -208,8 +235,21 @@ export function createFrameStrip(strip, { render, onRenderError, onSelect, onSel
     update(index, frame, name) {
       updateCard(entries[index], frame, index, name);
     },
+    clearPreviews() {
+      cancelDraw();
+      previews.clear();
+      for (const entry of entries) {
+        if (!entry.ready) continue;
+        entry.preview.getContext('2d').clearRect(0, 0, previewWidth, previewHeight);
+        entry.ready = false;
+        observer.observe(entry.card);
+      }
+      schedule();
+    },
     pause(value) {
+      if (value === paused) return;
       paused = value;
+      cancelDraw();
       schedule();
     },
   };

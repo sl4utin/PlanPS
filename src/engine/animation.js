@@ -54,6 +54,11 @@ export function frameAtTime(ends, time) {
   return index < 0 ? ends.length - 1 : index;
 }
 
+export function animationPlaybackTime(elapsed, duration, plays) {
+  if (!duration || (plays > 0 && elapsed >= duration * plays)) return duration;
+  return Math.floor(elapsed % duration);
+}
+
 export function retimeFrameDelays(delays, total) {
   const count = delays.length;
   if (!count || !delays.every(validFrameDelay) || !Number.isInteger(total) ||

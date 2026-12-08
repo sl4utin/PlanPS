@@ -179,7 +179,8 @@ dialog label { display: grid; gap: .36rem; color: var(--muted); }
 #timeline-frames:empty { display: none; }
 #timeline-clock { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: .15rem .5rem; }
 #timeline-time { grid-column: 2; color: var(--muted); text-align: end; font-size: .78rem; font-variant-numeric: tabular-nums; }
-#timeline-clock button { color: var(--muted); font-size: .82rem; }
+.timeline-transport { display: flex; gap: .18rem; }
+.timeline-transport button { width: 1.65rem; min-width: 0; padding: 0; font-size: 1rem; }
 #timeline-frames .frame-card { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; text-align: start;
   flex: 0 0 6.9rem; min-width: 0; gap: .24rem; padding: .26rem;
   color: inherit; background: var(--raised); border: 1px solid transparent; border-radius: .36rem; cursor: grab; user-select: none; }

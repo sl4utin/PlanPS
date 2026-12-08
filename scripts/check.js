@@ -17,3 +17,4 @@ for (const file of files) {
 console.log(`Checked ${files.length} JavaScript modules.`);
 await import('./check-crc.js');
 await import('./check-apng.js');
+await import('./check-timeline.js');

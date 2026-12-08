@@ -626,14 +626,21 @@
     </form>
   </dialog>
   <dialog id="timeline-dialog" aria-labelledby="timeline-title">
-    <form id="timeline-form">
+    <form id="timeline-form" novalidate>
       <h2 id="timeline-title">Кадры анимации</h2>
       <fieldset id="timeline-inputs">
         <div id="timeline-frames" role="listbox" aria-label="Порядок кадров" aria-orientation="horizontal" aria-multiselectable="true"
           aria-description="Shift выбирает диапазон, Ctrl выбирает отдельные кадры, Ctrl+A выбирает все."></div>
         <div id="timeline-clock" hidden>
-          <button type="button" data-timeline="rewind">В начало</button>
-          <input type="range" name="position" min="0" max="0" step="1" value="0" aria-label="Позиция воспроизведения">
+          <div class="timeline-transport" role="group" aria-label="Переход по кадрам">
+            <button type="button" data-timeline="rewind" aria-label="В начало" title="В начало">⇤</button>
+            <button type="button" data-timeline="previous" aria-label="Предыдущий кадр"
+              title="Предыдущий кадр">‹</button>
+            <button type="button" data-timeline="next" aria-label="Следующий кадр" title="Следующий кадр">›</button>
+            <button type="button" data-timeline="finish" aria-label="В конец" title="В конец">⇥</button>
+          </div>
+          <input type="range" name="position" min="0" max="0" step="1" value="0"
+            aria-label="Позиция воспроизведения" aria-keyshortcuts="PageUp PageDown">
           <span id="timeline-time"></span>
         </div>
         <div class="dialog-controls">
