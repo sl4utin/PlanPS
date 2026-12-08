@@ -1,0 +1,5 @@
+sRGB-elle-V4-g10.icc, by Elle Stone, is distributed unmodified.
+Licensed under Creative Commons Attribution-ShareAlike 3.0 Unported.
+
+Source: https://github.com/ellelstone/elles_icc_profiles/blob/master/profiles/sRGB-elle-V4-g10.icc
+License: https://creativecommons.org/licenses/by-sa/3.0/

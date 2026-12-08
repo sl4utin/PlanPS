@@ -96,9 +96,10 @@ export function updateGroupTree(state, id, name, parentId, settings = {}) {
   const blend = settings.blend ?? group?.blend ?? PASS_THROUGH;
   const opacity = blend === PASS_THROUGH ? 1 : settings.opacity ?? group?.opacity ?? 1;
   const mask = settings.mask === undefined ? group?.mask ?? null : settings.mask;
+  const artboard = state.artboards?.some(board => board.groupId === id);
   if (!group || (group.name === name && (group.parentId ?? null) === parentId &&
         (group.blend ?? PASS_THROUGH) === blend && (group.opacity ?? 1) === opacity && (group.mask ?? null) === mask) ||
-      (mask && blend === PASS_THROUGH) ||
+      ((mask || group.style || artboard) && blend === PASS_THROUGH) || (artboard && parentId !== null) ||
       (parentId !== null && !old.has(parentId)) || ancestors(old, parentId).includes(id)) return state;
   const groups = state.groups.map(item => item.id === id ? { ...item, name, parentId, blend, opacity, mask } : item);
   if ((group.parentId ?? null) === parentId) return { ...state, groups };
@@ -138,7 +139,8 @@ export function dissolveGroup(state, group) {
   const compositions = (state.compositions ?? []).map(composition => ({
     ...composition, groups: composition.groups.filter(item => item.groupId !== group.id),
   }));
-  return { ...state, groups, layers, compositions };
+  const artboards = (state.artboards ?? []).filter(board => board.groupId !== group.id);
+  return { ...state, groups, layers, compositions, artboards };
 }
 
 export function hiddenGroups(groups) {

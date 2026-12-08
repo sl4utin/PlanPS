@@ -3,7 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:">
+  <meta http-equiv="Content-Security-Policy"
+    content="default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self';
+      style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:">
   <title>План PS — растровый редактор</title>
   <link rel="icon" href="./favicon.ico">
   <link rel="stylesheet" href="./src/style.css">
@@ -16,11 +18,15 @@
     <div class="file-actions">
       <button data-action="new" title="Создать документ"><span data-icon="new"></span><span>Новый</span></button>
       <button data-action="open" title="Открыть изображение или проект"><span data-icon="folder"></span><span>Открыть</span></button>
+      <button class="icon-button" data-action="develop-raw" title="Проявить DNG" aria-label="Проявить DNG">
+        <span data-icon="adjustment"></span>
+      </button>
       <button data-action="save" title="Сохранить редактируемый проект"><span data-icon="save"></span><span>Сохранить</span></button>
       <button data-action="drafts" title="Восстановить черновик" aria-label="Черновики"><span data-icon="undo"></span><span>Черновики</span></button>
       <button class="icon-button" data-action="copy-pixels" title="Копировать пиксели (Ctrl+C)" aria-label="Копировать пиксели"><span data-icon="copy"></span></button>
       <button class="icon-button" data-action="paste-pixels" title="Вставить изображение (Ctrl+V)" aria-label="Вставить изображение"><span data-icon="paste"></span></button>
       <button class="icon-button" data-action="print" title="Печать (Ctrl+P)" aria-label="Печать"><span data-icon="print"></span></button>
+      <button data-action="soft-proof">Цветопроба</button>
     </div>
     <div class="top-end">
       <div class="history-actions">
@@ -39,6 +45,8 @@
         <button class="compact" data-action="fit" title="Вписать холст"><span data-icon="fit"></span>Вписать</button>
         <button class="compact" data-action="resize-canvas">Размер холста</button>
         <button class="compact" data-action="regions">Области экспорта</button>
+        <button class="compact" data-action="artboards">Монтажные области</button>
+        <button class="compact" data-action="linear-rgb" aria-pressed="false">Линейный RGB</button>
         <button class="compact" data-action="update-nested" hidden>Применить к вложению</button>
         <button class="compact" data-action="grid-settings" aria-pressed="false">Разметка</button>
       </header>
@@ -81,6 +89,8 @@
           <button data-action="selection-resize">Изменить границу</button>
           <button data-action="crop">Обрезать</button>
           <button data-action="clear">Очистить</button>
+          <button data-action="fill-surroundings">Заполнить по окружению</button>
+          <button data-action="fill-generator" disabled>Варианты заполнения</button>
           <button data-action="selection-mask">Маска из выделения</button>
         </div>
         <select id="selection-mode" aria-label="Режим выделения" hidden>
@@ -93,6 +103,14 @@
         <div id="wand-options" hidden>
           <label>Допуск <input id="wand-tolerance" type="range" min="0" max="100" value="12"><output id="wand-value">12%</output></label>
           <label><input id="wand-contiguous" type="checkbox" checked> Смежные пиксели</label>
+        </div>
+        <div id="transform-options" hidden>
+          <select id="transform-mode" aria-label="Режим трансформации">
+            <option value="frame">Масштаб и поворот</option>
+            <option value="warp">Деформация</option>
+          </select>
+          <button data-action="warp-apply" hidden>Применить</button>
+          <button data-action="warp-cancel" hidden>Сбросить</button>
         </div>
         <div id="crop-tools" hidden>
           <select id="crop-ratio" aria-label="Пропорции кадра">
@@ -141,6 +159,7 @@
             <button data-action="distribute-x">Равные промежутки по горизонтали</button>
             <button data-action="distribute-y">Равные промежутки по вертикали</button>
             <button data-action="merge-layers">Объединить в растр</button>
+            <button data-action="linear-merge" hidden>Свести исходные RGB в новый документ</button>
             <p id="merge-reason" class="action-note"></p>
           </div>
         </div>
@@ -253,6 +272,8 @@
           </form>
         </details>
         <h2>Коррекция активного слоя</h2>
+        <button data-action="macros">Макросы</button>
+        <button data-action="source-channels" disabled>Каналы TIFF</button>
         <label for="brightness">Яркость <output id="brightness-value">0</output></label>
         <input id="brightness" type="range" min="-100" max="100" value="0">
         <label for="contrast">Контраст <output id="contrast-value">0</output></label>
@@ -282,8 +303,100 @@
       <button class="icon-button" data-action="zoom-in" aria-label="Увеличить"><span data-icon="plus"></span></button>
     </div>
   </footer>
-  <input id="file" type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,.tif,.tiff,.psd,.psb,.plan" hidden>
+  <input id="file" type="file" hidden
+    accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,.tif,.tiff,.dng,.psd,.psb,.plan">
   <input id="frame-files" type="file" multiple hidden>
+  <dialog id="fill-generator-dialog" aria-labelledby="fill-generator-title">
+    <form>
+      <h2 id="fill-generator-title">Варианты заполнения</h2>
+      <div class="field-row">
+        <label>Исходник
+          <select name="source">
+            <option value="visible">Видимая композиция</option>
+            <option value="active">Активный слой</option>
+          </select>
+        </label>
+        <label>Поле контекста, px <input name="context" type="number" value="0" min="0" step="1" required></label>
+      </div>
+      <output></output>
+      <canvas width="1" height="1" role="img" aria-label="Предпросмотр исходника и варианта"></canvas>
+      <label class="style-toggle"><input name="original" type="checkbox" disabled> Показать исходник</label>
+      <label>Применение
+        <select name="target">
+          <option value="new">Новый слой</option>
+          <option value="active">Активный слой</option>
+        </select>
+      </label>
+      <p class="action-note" role="status"></p>
+      <div class="dialog-actions">
+        <button type="button" data-action="close">Отмена</button>
+        <button type="submit" data-fill-generate disabled>Сгенерировать</button>
+        <button type="button" class="primary" data-fill-apply disabled>Применить</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="channel-dialog" aria-labelledby="channel-title">
+    <form>
+      <h2 id="channel-title">Поканальная коррекция TIFF</h2>
+      <p id="channel-description" class="action-note"></p>
+      <div class="field-row">
+        <label><span></span><input type="number" min="0" max="400" step="0.1" required></label>
+        <label><span></span><input type="number" min="0" max="400" step="0.1" required></label>
+      </div>
+      <div class="field-row">
+        <label><span></span><input type="number" min="0" max="400" step="0.1" required></label>
+        <label><span></span><input type="number" min="0" max="400" step="0.1" required></label>
+      </div>
+      <p id="channel-apply-note" class="action-note">Применение к слою заменит его текущие пиксели.</p>
+      <div class="dialog-actions">
+        <button type="button" data-action="close">Отмена</button>
+        <button type="submit" value="copy">Открыть копию</button>
+        <button class="primary" type="submit" value="layer">Применить к слою</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="proof-dialog" aria-labelledby="proof-title">
+    <form>
+      <h2 id="proof-title">Экранная цветопроба</h2>
+      <label>Профиль печати <input name="profile" type="file" accept=".icc,.icm"></label>
+      <div class="field-row">
+        <label>Преобразование
+          <select name="intent">
+            <option value="relative">Относительное колориметрическое</option>
+            <option value="perceptual">Перцепционное</option>
+          </select>
+        </label>
+        <label class="style-toggle"><input name="paper" type="checkbox"> Имитировать цвет бумаги</label>
+      </div>
+      <canvas width="1" height="1" role="img" aria-label="Предпросмотр цветопробы"></canvas>
+      <label class="style-toggle"><input name="original" type="checkbox" disabled> Показать исходное изображение</label>
+      <p class="action-note" role="status"></p>
+      <div class="dialog-actions"><button type="button" data-action="close">Закрыть</button></div>
+    </form>
+  </dialog>
+  <dialog id="macro-dialog" aria-labelledby="macro-title">
+    <form>
+      <h2 id="macro-title">Макросы</h2>
+      <div class="vector-actions">
+        <button type="button" value="record">Новая запись</button>
+        <button type="button" value="stop">Завершить запись</button>
+        <button type="button" value="save">Сохранить JSON</button>
+      </div>
+      <label>Загрузить макрос <input type="file" accept=".json,application/json"></label>
+      <p class="action-note" role="status"></p>
+      <ol id="macro-steps" aria-label="Шаги макроса"></ol>
+      <label>Применить к
+        <select name="scope">
+          <option value="active">Активному документу</option>
+          <option value="all">Всем открытым документам</option>
+        </select>
+      </label>
+      <div class="dialog-actions">
+        <button type="button" data-action="close">Закрыть</button>
+        <button class="primary" type="submit" value="run">Выполнить</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="new-dialog">
     <form id="new-form">
       <h2>Новый документ</h2>
@@ -346,6 +459,7 @@
   <dialog id="style-dialog" aria-labelledby="style-title">
     <form id="style-form">
       <h2 id="style-title">Стиль слоя</h2>
+      <p id="group-style-note" class="action-note" hidden>Стиль применяется к изолированной группе.</p>
       <label>Эффект <select name="effect">
         <option value="shadow">Тень</option>
         <option value="glow">Внешнее свечение</option>
@@ -391,6 +505,7 @@
     <form>
       <h2 id="draft-title">Черновики</h2>
       <p id="draft-message" role="status"></p>
+      <button id="restore-workspace" type="button" hidden>Восстановить сеанс</button>
       <div id="draft-list" class="history-list"></div>
       <div class="dialog-actions"><button type="button" data-action="close">Закрыть</button></div>
     </form>
@@ -468,9 +583,23 @@
       <canvas width="640" height="356" tabindex="0" aria-label="Контуры маски" aria-describedby="vector-hint"></canvas>
       <div class="vector-actions">
         <button type="button" value="smooth">Сгладить узел</button>
+        <button type="button" value="split-segment" title="Вставить узел на следующем сегменте">
+          Разделить сегмент
+        </button>
         <button type="button" value="remove-anchor">Удалить узел</button>
         <button type="button" value="remove-contour">Удалить контур</button>
       </div>
+      <details id="contour-library">
+        <summary>Сохранённые контуры</summary>
+        <label>Имя нового контура <input name="contourName" maxlength="100"></label>
+        <button type="button" value="save-contour">Запомнить активный контур</button>
+        <label>Контур из проекта <select name="savedContour"></select></label>
+        <div class="vector-actions">
+          <button type="button" value="insert-contour">Вставить</button>
+          <button type="button" value="delete-saved-contour">Удалить из списка</button>
+        </div>
+        <p class="action-note">Изменения библиотеки записываются кнопкой «Применить».</p>
+      </details>
       <div class="vector-actions">
         <label class="grid-check"><input name="enabled" type="checkbox" checked> Включена</label>
         <label class="grid-check"><input name="inverted" type="checkbox"> Инвертировать</label>
@@ -589,7 +718,13 @@
   <dialog id="selection-resize-dialog" aria-labelledby="selection-resize-title">
     <form id="selection-resize-form">
       <h2 id="selection-resize-title">Граница выделения</h2>
-      <label>Действие <select name="change"><option value="grow">Расширить</option><option value="shrink">Сузить</option></select></label>
+      <label>Действие
+        <select name="change">
+          <option value="grow">Расширить</option>
+          <option value="shrink">Сузить</option>
+          <option value="feather">Растушевать</option>
+        </select>
+      </label>
       <label>Величина, px <input name="radius" type="number" min="1" max="64" value="2" required></label>
       <div class="dialog-actions"><button type="button" data-action="close">Отмена</button><button class="primary" type="submit">Применить</button></div>
     </form>
@@ -677,6 +812,35 @@
       <div class="dialog-actions"><button type="button" data-action="close">Отмена</button><button class="primary" type="submit">Применить</button></div>
     </form>
   </dialog>
+  <dialog id="artboard-dialog" aria-labelledby="artboard-title">
+    <form>
+      <h2 id="artboard-title">Монтажные области</h2>
+      <label>Область <select name="board"></select></label>
+      <label>Имя <input name="name" maxlength="100" required></label>
+      <label>Группа <select name="group" required></select></label>
+      <div class="field-row">
+        <label>X, px <input name="x" type="number" min="-1000000" max="1000000" required></label>
+        <label>Y, px <input name="y" type="number" min="-1000000" max="1000000" required></label>
+      </div>
+      <div class="field-row">
+        <label>Ширина, px <input name="width" type="number" min="1" max="4096" required></label>
+        <label>Высота, px <input name="height" type="number" min="1" max="4096" required></label>
+      </div>
+      <label>Формат экспорта
+        <select name="format"><option value="png">PNG</option><option value="tiff-linear">TIFF Float32</option></select>
+      </label>
+      <div class="vector-actions">
+        <button type="button" value="from-selection">По выделению</button>
+        <button type="button" value="export">Скачать область</button>
+        <button type="button" value="remove">Удалить область</button>
+      </div>
+      <p class="action-note" role="status"></p>
+      <div class="dialog-actions">
+        <button type="button" data-action="close">Закрыть</button>
+        <button class="primary" type="submit" value="save">Применить</button>
+      </div>
+    </form>
+  </dialog>
   <dialog id="region-dialog" aria-labelledby="region-title">
     <form id="region-form">
       <h2 id="region-title">Области экспорта</h2>
@@ -693,7 +857,10 @@
       <div class="field-row">
         <button type="button" data-action="region-selection">Из выделения</button><button type="button" data-action="region-show">Показать на холсте</button>
       </div>
-      <button type="button" data-action="region-export">Скачать PNG области</button>
+      <label>Формат экспорта
+        <select name="format"><option value="png">PNG</option><option value="tiff-linear">TIFF Float32</option></select>
+      </label>
+      <button type="button" data-action="region-export">Скачать область</button>
       <p id="region-error" role="status" class="action-note" hidden></p>
       <div class="dialog-actions"><button type="button" data-action="region-remove" hidden>Удалить</button><button type="button" data-action="close">Закрыть</button><button class="primary" type="submit">Сохранить область</button></div>
     </form>
@@ -726,6 +893,12 @@
           <option value="jpeg">JPEG · белый фон</option>
           <option value="webp">WebP · прозрачность</option>
           <option value="tiff">TIFF · прозрачность</option>
+          <option value="tiff-source" disabled>TIFF · исходник</option>
+          <option value="tiff-channels" disabled>TIFF · после поканальной коррекции</option>
+          <option value="tiff-working" disabled>TIFF · рабочий слой Float32</option>
+          <option value="tiff-linear" disabled>TIFF · композиция Float32</option>
+          <option value="tiff-srgb16" disabled>TIFF · композиция sRGB 16 бит</option>
+          <option value="tiff-selection" disabled>TIFF · выделение Float32</option>
           <option value="psd">PSD · слои</option>
           <option value="psd-flat">PSD · сведённое изображение</option>
           <option value="psb">PSB · слои</option>
@@ -733,6 +906,7 @@
           <option value="zip-documents">ZIP · открытые документы в PNG</option>
           <option value="zip-layers">ZIP · видимые слои в PNG</option>
           <option value="zip-regions">ZIP · области экспорта в PNG</option>
+          <option value="zip-linear-regions" disabled>ZIP · области и монтажные области Float32</option>
           <option value="zip-compositions">ZIP · варианты монтажа в PNG</option>
         </select>
       </label>

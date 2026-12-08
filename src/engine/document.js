@@ -1,6 +1,7 @@
 import { canvas, cloneCanvas, composite, MAX_LAYER_PIXELS, opaqueMask, validSize } from './raster.js';
 import { boundsReference, layerBounds } from './geometry.js';
 import { hiddenGroups } from './groups.js';
+import { workingRaster } from './native-surfaces.js';
 
 let lastLayerId = 0;
 export const BLENDS = ['source-over', 'multiply', 'screen', 'overlay', 'darken', 'lighten', 'difference'];
@@ -18,7 +19,7 @@ export function createLayer(name, surface, options = {}) {
     figure: null,
     groupId: null, flipX: false, flipY: false,
     adjustment: null,
-    embedded: null, style: null, filters: null,
+    embedded: null, style: null, filters: null, sourceProfile: null, sourceRaster: null, channelCorrections: [],
     ...options,
     id: String(++lastLayerId),
   };
@@ -26,7 +27,7 @@ export function createLayer(name, surface, options = {}) {
 
 export function createDocument(name, width, height, layers = [createLayer('Слой 1', canvas(width, height))]) {
   return { name, width, height, layers, groups: [], regions: [], selections: [], compositions: [], guides: [],
-    animation: null, activeId: layers.at(-1).id };
+    contours: [], artboards: [], animation: null, linearRgb: false, activeId: layers.at(-1).id };
 }
 
 export function withLayer(state, id, changes) {
@@ -89,7 +90,7 @@ export function distributeLayers(state, layers, axis) {
   return withOffsets(state, offsets);
 }
 
-export function mergePlan(state, selected) {
+export function mergePlan(state, selected, { copy = false } = {}) {
   const { layers, groups } = state;
   if (selected.length < 2) return { reason: 'Выберите два слоя или больше.' };
   const start = layers.indexOf(selected[0]);
@@ -113,8 +114,10 @@ export function mergePlan(state, selected) {
   const width = Math.ceil(Math.max(...bounds.map(box => box.right)) - 1e-8) - x;
   const height = Math.ceil(Math.max(...bounds.map(box => box.bottom)) - 1e-8) - y;
   const removedPixels = selected.reduce((sum, layer) => sum + rasterPixels(layer), 0);
+  const exceedsUndoBudget = !copy &&
+    (!hasRasterBudget(state, width * height - removedPixels) || removedPixels * 4 > HISTORY_BUDGET);
   if (!validSize(width, height) || Math.abs(x) > MAX_LAYER_OFFSET || Math.abs(y) > MAX_LAYER_OFFSET ||
-      !hasRasterBudget(state, width * height - removedPixels) || removedPixels * 4 > HISTORY_BUDGET) {
+      exceedsUndoBudget) {
     return { reason: 'Размер результата или исходных слоёв превышает лимит объединения с отменой.' };
   }
   return { x, y, width, height, start, groupId };
@@ -123,12 +126,15 @@ export function mergePlan(state, selected) {
 export function mergeLayers(state, selected) {
   const plan = mergePlan(state, selected);
   if (plan.reason) return state;
-  const { x, y, width, height, start, groupId } = plan;
+  const { x, y, width, height } = plan;
   const surface = canvas(width, height);
   composite({ groups: [], layers: selected.map(layer => ({ ...layer, x: layer.x - x, y: layer.y - y })) }, surface);
-  const merged = createLayer('Объединённый слой', surface, { x, y, groupId });
+  return applyMergedLayer(state, plan, selected.length, createLayer('Объединённый слой', surface));
+}
+
+export function applyMergedLayer(state, { x, y, start, groupId }, count, merged) {
   const layers = [...state.layers];
-  layers.splice(start, selected.length, merged);
+  layers.splice(start, count, { ...merged, x, y, groupId });
   return { ...state, layers, activeId: merged.id };
 }
 
@@ -174,7 +180,7 @@ export function resizedMask(layer, surface) {
   return resized;
 }
 
-export function replaceImageSource(state, id, surface, embedded) {
+export function replaceImageSource(state, id, surface, embedded, source = {}) {
   const target = state.layers.find(layer => layer.id === id);
   if (!target?.embedded || target.locked) throw new Error('Выберите разблокированный слой с изображением.');
   const linkId = target.embedded.linkId;
@@ -184,8 +190,10 @@ export function replaceImageSource(state, id, surface, embedded) {
   const extra = affected.reduce((total, layer) => total + pixels * (layer.mask ? 2 : 1) - rasterPixels(layer), 0);
   if (!hasRasterBudget(state, extra)) throw new Error('Новый источник превышает лимит размера слоёв.');
   const ids = new Set(affected.map(layer => layer.id));
+  const { sourceProfile = null, sourceRaster = null } = source;
   return { ...state, layers: state.layers.map(layer => ids.has(layer.id) ?
-    { ...layer, surface, embedded, mask: resizedMask(layer, surface) } : layer) };
+    { ...layer, surface, embedded, sourceProfile, sourceRaster, channelCorrections: [],
+      mask: resizedMask(layer, surface) } : layer) };
 }
 
 export function replaceNestedSource(state, id, previousProject, source) {
@@ -209,6 +217,39 @@ export function insertLayer(state, layer) {
   return { ...state, layers, activeId: layer.id };
 }
 
+function historyAssets(state) {
+  return [
+    ...state.layers.flatMap(layer => [
+      layer.surface, layer.mask, layer.embedded?.project, layer.sourceProfile?.base64,
+      layer.sourceRaster, workingRaster(layer),
+    ].filter(Boolean)),
+    ...state.groups.flatMap(({ mask }) => mask ? [mask.surface] : []),
+    ...(state.selections ?? []).map(selection => selection.mask),
+  ];
+}
+
+function retainAssets(state, retained) {
+  let bytes = 0;
+  for (const asset of historyAssets(state)) {
+    if (retained.has(asset)) continue;
+    retained.add(asset);
+    bytes += assetByteSize(asset);
+  }
+  return bytes;
+}
+
+function assetByteSize(asset) {
+  return typeof asset === 'string' ? asset.length * 2 : (asset.data?.byteLength ?? asset.width * asset.height * 4);
+}
+
+export function documentAssetSizes(state) {
+  return new Map(historyAssets(state).map(asset => [asset, assetByteSize(asset)]));
+}
+
+export function canUndoChange(previous, next) {
+  return retainAssets(previous, new Set(historyAssets(next))) <= HISTORY_BUDGET;
+}
+
 export class DocumentHistory {
   past = [];
   future = [];
@@ -225,26 +266,10 @@ export class DocumentHistory {
   }
 
   trim() {
-    const rasters = state => [
-      ...state.layers.flatMap(({ surface, mask }) => mask ? [surface, mask] : [surface]),
-      ...state.groups.flatMap(({ mask }) => mask ? [mask.surface] : []),
-      ...(state.selections ?? []).map(selection => selection.mask),
-    ];
-    const active = new Set(rasters(this.state));
-    const projects = new Set(this.state.layers.map(layer => layer.embedded?.project));
+    const retained = new Set(historyAssets(this.state));
     let bytes = 0;
     for (let index = this.past.length - 1; index >= 0; index--) {
-      for (const raster of rasters(this.past[index])) {
-        if (active.has(raster)) continue;
-        bytes += raster.width * raster.height * 4;
-        active.add(raster);
-      }
-      for (const { embedded } of this.past[index].layers) {
-        if (embedded?.project && !projects.has(embedded.project)) {
-          bytes += embedded.project.length * 2;
-          projects.add(embedded.project);
-        }
-      }
+      bytes += retainAssets(this.past[index], retained);
       if (bytes > HISTORY_BUDGET || this.past.length - index > 40) {
         this.past.splice(0, index + 1);
         this.labels.splice(0, index + 1);

@@ -1,4 +1,5 @@
-import { validVectorMask, vectorAnchor, vectorPath, VECTOR_CONTOUR_LIMIT, VECTOR_POINT_LIMIT } from '../engine/vector.js';
+import { SAVED_CONTOUR_LIMIT, splitVectorSegment, validVectorMask, vectorAnchor, vectorPath,
+  VECTOR_CONTOUR_LIMIT, VECTOR_POINT_LIMIT } from '../engine/vector.js';
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value));
 
@@ -18,8 +19,9 @@ export function createVectorEditor(dialog, { preview, apply, restore }) {
   const field = name => form.elements.namedItem(name);
   const button = name => form.querySelector(`button[value="${name}"]`);
   const contourSelect = field('contour');
+  const savedSelect = field('savedContour');
   const minDistance = 8;
-  let layer, contours, box, drag;
+  let layer, contours, library, box, drag;
   let contourIndex = 0;
   let selectedIndex = -1;
   let frame = 0;
@@ -28,7 +30,20 @@ export function createVectorEditor(dialog, { preview, apply, restore }) {
   const selected = () => active()?.[selectedIndex];
   const pointCount = () => contours.reduce((count, points) => count + points.length, 0);
   const settings = paths => ({ enabled: field('enabled').checked, inverted: field('inverted').checked, contours: paths });
+  const draftMask = () => pointCount() ? settings(contours.filter(points => points.length)) : null;
   const onCanvas = (x, y) => [box.x + x * box.width, box.y + y * box.height];
+  const savedContour = () => library.find(entry => entry.id === savedSelect.value);
+
+  function renderLibrary(selectedId = '') {
+    savedSelect.replaceChildren(new Option('Выберите контур', ''),
+      ...library.map(entry => new Option(entry.name, entry.id)));
+    savedSelect.value = selectedId;
+  }
+
+  function canInsert(entry, total) {
+    return Boolean(entry && (active()?.length === 0 || contours.length < VECTOR_CONTOUR_LIMIT) &&
+      total + entry.points.length <= VECTOR_POINT_LIMIT);
+  }
 
   function node(x, y, radius, color) {
     context.beginPath();
@@ -93,7 +108,14 @@ export function createVectorEditor(dialog, { preview, apply, restore }) {
     button('remove-contour').disabled = !active();
     button('remove-anchor').disabled = !point;
     button('rectangle').disabled = button('ellipse').disabled = length > 0 || total + 4 > VECTOR_POINT_LIMIT;
-    button('apply').disabled = contours.length > 0 && !validVectorMask(settings(contours));
+    button('split-segment').disabled = total >= VECTOR_POINT_LIMIT || !splitVectorSegment(active(), selectedIndex);
+    const saved = savedContour();
+    button('save-contour').disabled = length < 3 || !field('contourName').value.trim() ||
+      library.length >= SAVED_CONTOUR_LIMIT;
+    button('insert-contour').disabled = !canInsert(saved, total);
+    button('delete-saved-contour').disabled = !saved;
+    const mask = draftMask();
+    button('apply').disabled = Boolean(mask && !validVectorMask(mask));
     if (!frame) frame = requestAnimationFrame(() => {
       frame = 0;
       if (dialog.open) draw();
@@ -177,6 +199,31 @@ export function createVectorEditor(dialog, { preview, apply, restore }) {
     if (action === 'new') {
       contourIndex = contours.push([]) - 1;
       selectedIndex = -1;
+    } else if (action === 'split-segment') {
+      const split = pointCount() < VECTOR_POINT_LIMIT && splitVectorSegment(active(), selectedIndex);
+      if (!split) return;
+      contours[contourIndex] = split;
+      selectedIndex++;
+    } else if (action === 'save-contour') {
+      const name = field('contourName').value.trim();
+      const points = active();
+      if (!name || !points || points.length < 3 || library.length >= SAVED_CONTOUR_LIMIT) return;
+      const entry = { id: crypto.randomUUID(), name, points: structuredClone(points) };
+      library = [...library, entry];
+      field('contourName').value = '';
+      renderLibrary(entry.id);
+    } else if (action === 'insert-contour') {
+      const entry = savedContour();
+      if (!canInsert(entry, pointCount())) return;
+      const points = structuredClone(entry.points);
+      if (active()?.length === 0) contours[contourIndex] = points;
+      else contourIndex = contours.push(points) - 1;
+      selectedIndex = -1;
+    } else if (action === 'delete-saved-contour') {
+      const entry = savedContour();
+      if (!entry) return;
+      library = library.filter(item => item !== entry);
+      renderLibrary();
     } else if (action === 'remove-contour') {
       contours.splice(contourIndex, 1);
       contourIndex = Math.min(contourIndex, contours.length - 1);
@@ -199,10 +246,10 @@ export function createVectorEditor(dialog, { preview, apply, restore }) {
   });
   form.addEventListener('submit', event => {
     event.preventDefault();
-    const mask = contours.length ? settings(contours) : null;
+    const mask = draftMask();
     if (drag || (mask && !validVectorMask(mask))) return;
     dialog.close();
-    apply(layer, mask);
+    apply(layer, mask, library);
   });
   dialog.addEventListener('close', () => {
     if (dialog.open) return;
@@ -210,17 +257,22 @@ export function createVectorEditor(dialog, { preview, apply, restore }) {
     frame = 0;
     drag = null;
     layer = null;
+    library = null;
     restore();
   });
 
-  return target => {
+  return (target, savedContours) => {
     layer = target;
+    library = savedContours;
     const mask = layer.vectorMask;
     contours = mask ? structuredClone(mask.contours) : [[]];
     contourIndex = 0;
     selectedIndex = -1;
     field('enabled').checked = mask?.enabled ?? true;
     field('inverted').checked = mask?.inverted ?? false;
+    field('contourName').value = '';
+    dialog.querySelector('#contour-library').open = false;
+    renderLibrary();
     const ratio = Math.min((surface.width - 48) / layer.surface.width, (surface.height - 48) / layer.surface.height);
     const width = layer.surface.width * ratio;
     const height = layer.surface.height * ratio;

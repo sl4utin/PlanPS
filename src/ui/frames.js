@@ -30,35 +30,50 @@ function updateCard(entry, frame, index, name) {
   entry.time.textContent = (index + 1) + ' · ' + frame.delay + ' мс';
 }
 
-export function createFrameStrip(strip, { render, onSelect, onSelectAll, onDragStart, onMove }) {
+export function createFrameStrip(strip, { render, onRenderError, onSelect, onSelectAll, onDragStart, onMove }) {
   let entries = [];
   let dragged = -1;
   let destination = -1;
   let playing = -1;
   let paused = false;
+  let drawing = false;
+  let revision = 0;
   let timer = 0;
   const pending = new Set();
   const indexOf = target => Number(target.closest('.frame-card')?.dataset.index ?? -1);
 
   function schedule() {
-    if (!timer && !paused && pending.size) timer = requestAnimationFrame(draw);
+    if (!drawing && !timer && !paused && pending.size) timer = requestAnimationFrame(draw);
   }
 
-  function draw() {
+  async function draw() {
     timer = 0;
     if (paused || !pending.size) return;
     const entry = pending.values().next().value;
-    pending.delete(entry);
-    const image = render(entry.frame);
-    const scale = Math.min(previewWidth / image.width, previewHeight / image.height);
-    const width = Math.max(1, Math.round(image.width * scale));
-    const height = Math.max(1, Math.round(image.height * scale));
-    const context = entry.preview.getContext('2d');
-    context.imageSmoothingQuality = 'high';
-    context.drawImage(image, (previewWidth - width) / 2, (previewHeight - height) / 2, width, height);
-    entry.ready = true;
-    observer.unobserve(entry.card);
-    schedule();
+    const currentRevision = revision;
+    const isCurrent = () => currentRevision === revision && !paused && pending.has(entry);
+    drawing = true;
+    try {
+      const image = await render(entry.frame, isCurrent);
+      if (!image || !isCurrent()) return;
+      const scale = Math.min(previewWidth / image.width, previewHeight / image.height);
+      const width = Math.max(1, Math.round(image.width * scale));
+      const height = Math.max(1, Math.round(image.height * scale));
+      const context = entry.preview.getContext('2d');
+      context.imageSmoothingQuality = 'high';
+      context.drawImage(image, (previewWidth - width) / 2, (previewHeight - height) / 2, width, height);
+      entry.ready = true;
+      observer.unobserve(entry.card);
+      pending.delete(entry);
+    } catch (error) {
+      if (isCurrent()) {
+        pending.delete(entry);
+        onRenderError(error);
+      }
+    } finally {
+      drawing = false;
+      schedule();
+    }
   }
 
   const observer = new IntersectionObserver(changes => {
@@ -163,6 +178,7 @@ export function createFrameStrip(strip, { render, onSelect, onSelectAll, onDragS
       observer.disconnect();
       observer.takeRecords();
       pending.clear();
+      revision++;
       cancelAnimationFrame(timer);
       timer = 0;
       const previous = new Map(entries.map(entry => [entry.frame, entry]));

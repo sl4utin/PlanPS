@@ -1,0 +1,5 @@
+sRGB2014.icc is provided by the International Color Consortium. The profile is unmodified.
+The ICC profile library grants unrestricted use, copying, redistribution, and embedding.
+
+Profile source: https://registry.color.org/rgb-registry/srgbprofiles
+Licensing: https://registry.color.org/profile-library/#licensing

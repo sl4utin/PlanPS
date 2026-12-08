@@ -1,5 +1,34 @@
 const desktop = window.chrome?.webview;
 const pending = new Map();
+const clipboardTokenType = 'application/x-planps-copy';
+const clipboardTokenFormat = 'web ' + clipboardTokenType;
+
+export async function writeClipboardPng(image, token) {
+  const clipboard = navigator.clipboard;
+  if (!clipboard?.write || !window.ClipboardItem) throw new Error('Системный буфер недоступен.');
+  const entry = { 'image/png': image };
+  if (token) {
+    try {
+      const marker = new Blob([token], { type: clipboardTokenType });
+      await clipboard.write([new ClipboardItem({ ...entry, [clipboardTokenFormat]: marker })]);
+      return token;
+    } catch {
+      // The standard PNG remains available on platforms that reject web clipboard formats.
+    }
+  }
+  await clipboard.write([new ClipboardItem(entry)]);
+  return null;
+}
+
+export async function matchesClipboardToken(item, token) {
+  if (!token || !item.types.includes(clipboardTokenFormat)) return false;
+  try {
+    const marker = await item.getType(clipboardTokenFormat);
+    return marker.size === token.length && await marker.text() === token;
+  } catch {
+    return false;
+  }
+}
 
 export function showPrintDialog() {
   if (desktop) desktop.postMessage('print');

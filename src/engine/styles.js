@@ -49,6 +49,11 @@ export function strokeRadius(stroke, side) {
   return stroke.position === side ? stroke.size : 0;
 }
 
+export const hasForegroundStyle = style =>
+  [style?.color, style?.gradient, style?.inner, style?.bevel].some(activeStyle) || strokeRadius(style?.stroke, 'inside') > 0;
+export const hasOuterStyle = style =>
+  [style?.shadow, style?.glow].some(activeStyle) || strokeRadius(style?.stroke, 'outside') > 0;
+
 export function styleFrame(width, height, stack) {
   const stroke = Math.ceil(strokeRadius(stack?.stroke, 'outside'));
   let x = -stroke;

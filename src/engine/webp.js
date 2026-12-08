@@ -1,4 +1,6 @@
-import { decodeRasterFrames, normalizeFrameDelay, validFrameDelay } from './animation.js';
+import {
+  animationFilePart, decodeRasterFrames, normalizeFrameDelay, sharedImageKeys, validFrameDelay,
+} from './animation.js';
 import { MAX_LAYER_PIXELS, validSize } from './raster.js';
 
 const encoder = new TextEncoder();
@@ -40,7 +42,9 @@ function* riffChunks(buffer, offset, end) {
     const start = offset + 8;
     const next = start + size + (size % 2);
     if (next > end) throw brokenWebp();
-    yield { type: typeAt(bytes, offset), data: bytes.subarray(start, start + size), raw: bytes.subarray(offset, next) };
+    yield {
+      type: typeAt(bytes, offset), data: bytes.subarray(start, start + size), raw: bytes.subarray(offset, next),
+    };
     offset = next;
   }
 }
@@ -85,15 +89,28 @@ export async function encodeAnimatedWebp(width, height, frames, playCount, encod
   if (!Number.isInteger(playCount) || playCount < 0 || playCount > 65535) {
     throw new Error('WebP поддерживает до 65535 проигрываний. Уменьшите их число или выберите APNG.');
   }
-  if (!frames.length || frames.some(frame => !validFrameDelay(frame.delay))) throw new Error('Проверьте длительность кадров.');
+  if (!frames.length || frames.some(frame => !validFrameDelay(frame.delay))) {
+    throw new Error('Проверьте длительность кадров.');
+  }
   const animation = new Uint8Array(6);
   new DataView(animation.buffer).setUint16(4, playCount, true);
   const payload = [riffChunk('ANIM', [animation])];
   let size = extendedChunk(width, height, 0).size + 12 + payload[0].size;
   let hasAlpha = false;
+  const parsed = new WeakMap();
   for (const frame of frames) {
-    const buffer = await (await encodeFrame(frame)).arrayBuffer();
-    const { chunks, usesAlpha } = frameBitstream(riffChunks(buffer, 12, riffBounds(buffer)));
+    const blob = await encodeFrame(frame);
+    let bitstream = parsed.get(blob);
+    if (!bitstream) {
+      const buffer = await blob.arrayBuffer();
+      bitstream = frameBitstream(riffChunks(buffer, 12, riffBounds(buffer)));
+      if (blob instanceof Blob) {
+        bitstream.chunks = bitstream.chunks.map(({ byteOffset, byteLength }) =>
+          blob.slice(byteOffset, byteOffset + byteLength));
+        parsed.set(blob, bitstream);
+      }
+    }
+    const { chunks, usesAlpha } = bitstream;
     hasAlpha ||= usesAlpha;
     const header = new Uint8Array(16);
     uint24(header, 6, width - 1);
@@ -135,8 +152,12 @@ function animatedWebp(buffer, maxFrames) {
       if (data[3]) background = `rgba(${data[2]}, ${data[1]}, ${data[0]}, ${data[3] / 255})`;
     } else if (type === 'ANMF') {
       if (plays === undefined || data.length < 24) throw brokenWebp();
-      if (frames.length >= maxFrames) throw new Error('Для редактирования можно открыть WebP с числом кадров до ' + maxFrames + '.');
-      if ((frames.length + 1) * width * height > MAX_LAYER_PIXELS) throw new Error('Кадры WebP превышают общий размер слоёв проекта.');
+      if (frames.length >= maxFrames) {
+        throw new Error('Для редактирования можно открыть WebP с числом кадров до ' + maxFrames + '.');
+      }
+      if ((frames.length + 1) * width * height > MAX_LAYER_PIXELS) {
+        throw new Error('Кадры WebP превышают общий размер слоёв проекта.');
+      }
       const x = readUint24(data, 0) * 2;
       const y = readUint24(data, 3) * 2;
       const w = readUint24(data, 6) + 1;
@@ -158,11 +179,14 @@ function animatedWebp(buffer, maxFrames) {
 
 export async function decodeAnimatedWebp(file, maxFrames) {
   const { width, height, plays, frames, profile, background } = animatedWebp(await file.arrayBuffer(), maxFrames);
+  const repeats = sharedImageKeys(frames, ({ chunks }) => ({ parts: chunks }));
+  const filePart = bytes => animationFilePart(file, bytes);
+  const colorProfile = profile ? filePart(profile) : null;
   const output = await decodeRasterFrames(width, height, frames, frame => {
-    const flags = (frame.usesAlpha ? 0x10 : 0) | (profile ? 0x20 : 0);
+    const flags = (frame.usesAlpha ? 0x10 : 0) | (colorProfile ? 0x20 : 0);
     const chunks = flags ? [extendedChunk(frame.width, frame.height, flags)] : [];
-    if (profile) chunks.push(profile);
-    return webpFile([...chunks, ...frame.chunks]);
-  }, brokenWebp, background);
+    if (colorProfile) chunks.push(colorProfile);
+    return webpFile([...chunks, ...frame.chunks.map(filePart)]);
+  }, brokenWebp, background, repeats);
   return { width, height, plays, frames: output };
 }

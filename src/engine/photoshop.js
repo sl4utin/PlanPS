@@ -4,6 +4,7 @@ import { ancestors, groupMap, isolatedGroup, PASS_THROUGH } from './groups.js';
 import { guideKey, MAX_GUIDES } from './guides.js';
 import { activeFilters } from './filters.js';
 import { activeStyle } from './styles.js';
+import { srgbProfile, withImportedProfile } from './icc.js';
 import { canvas, composite, MAX_LAYER_PIXELS, rasterMask, validSize } from './raster.js';
 
 const modes = {
@@ -64,6 +65,28 @@ function importGuides(resources, width, height) {
   return [...lines.values()];
 }
 
+function matchesSavedPreview(state, saved) {
+  const { width, height } = state;
+  if (saved.width !== width || saved.height !== height) return false;
+  const preview = canvas(width, height);
+  composite(state, preview);
+  const context = preview.getContext('2d');
+  for (let y = 0; y < height; y += 256) {
+    const { data } = context.getImageData(0, y, width, Math.min(height - y, 256));
+    const start = y * width * 4;
+    for (let index = 0; index < data.length; index += 4) {
+      const alpha = data[index + 3];
+      const expected = saved.data[start + index + 3];
+      if (Math.abs(alpha - expected) > 2) return false;
+      for (let channel = 0; channel < 3; channel++) {
+        const offset = index + channel;
+        if (Math.abs(data[offset] * alpha - saved.data[start + offset] * expected) > 2 * 255) return false;
+      }
+    }
+  }
+  return true;
+}
+
 export async function readPhotoshop(file, name) {
   const bytes = await file.arrayBuffer();
   const header = new DataView(bytes);
@@ -78,20 +101,24 @@ export async function readPhotoshop(file, name) {
   const library = await psdCodec();
   const psd = library.readPsd(bytes, {
     useImageData: true, skipThumbnail: true, skipLinkedFilesData: true,
-    imageResourcesWhitelist: ['gridAndGuidesInformation'], totalMemoryLimit: 256 * 1024 * 1024,
+    imageResourcesWhitelist: ['gridAndGuidesInformation', 'iccProfile'], totalMemoryLimit: 256 * 1024 * 1024,
   });
   const guides = importGuides(psd.imageResources, width, height);
+  const profile = psd.imageResources?.iccProfile;
   const groups = [];
   const layers = [];
+  const images = new Map();
   let rasterized = false;
+  let visiblePlacement = false;
   let fallback = false;
   let pixels = 0;
-  function visit(children, parentId) {
+  function visit(children, parentId, parentVisible = true) {
     let canClip = false;
     for (const child of children) {
       const group = Boolean(child.children);
       const blend = child.blendMode ?? (group ? 'pass through' : 'normal');
       const opacity = child.opacity ?? 1;
+      const visible = Boolean(parentVisible && !child.hidden && opacity);
       const simple = (!child.clipping || (!group && canClip)) && !child.effects && !child.adjustment && !child.vectorMask &&
         !child.realMask && (child.fillOpacity === undefined || child.fillOpacity === 1) &&
         !child.mask?.userMaskFeather && (child.mask?.userMaskDensity ?? 1) === 1;
@@ -115,7 +142,7 @@ export async function readPhotoshop(file, name) {
         const id = String(groups.length + 1);
         groups.push({ id, parentId, name: (child.name || 'Группа').slice(0, 100), visible: !child.hidden,
           blend: blend === 'pass through' ? PASS_THROUGH : fromPsdMode.get(blend), opacity, mask });
-        visit(child.children, id);
+        visit(child.children, id, visible);
         if (fallback) return;
       } else {
         const image = child.imageData;
@@ -128,27 +155,56 @@ export async function readPhotoshop(file, name) {
         if (!validSize(w, h) || Math.abs(x) > MAX_LAYER_OFFSET || Math.abs(y) > MAX_LAYER_OFFSET ||
             pixels > MAX_LAYER_PIXELS || layers.length >= MAX_LAYERS) { fallback = true; return; }
         rasterized ||= Boolean(child.text || child.placedLayer || child.vectorFill || child.vectorStroke);
-        layers.push(createLayer((child.name || 'Слой').slice(0, 100), image ? pixelsToCanvas(image) : canvas(1, 1), {
+        visiblePlacement ||= Boolean(child.placedLayer && visible);
+        const layer = createLayer((child.name || 'Слой').slice(0, 100), image ? null : canvas(1, 1), {
           x, y, groupId: parentId, visible: !child.hidden, opacity: child.opacity ?? 1, blend: fromPsdMode.get(blend),
           locked: Boolean(child.transparencyProtected || child.protected?.position || child.protected?.composite),
           mask: child.mask ? importMask(child.mask, w, h, x, y) : null, maskEnabled: !child.mask?.disabled,
           clipped: Boolean(child.clipping),
-        }));
+        });
+        layers.push(layer);
+        if (image) images.set(layer, image);
         if (!child.clipping) canClip = child.blendClippendElements !== false && child.blendClippedElements !== false;
       }
     }
   }
+  function materializeImages(convert) {
+    for (const [layer, image] of images) {
+      if (!layer.surface || convert) {
+        convert?.(image.data);
+        layer.surface = pixelsToCanvas(image);
+      }
+    }
+  }
   visit(psd.children ?? [], null);
-  if (!fallback && layers.length) return {
-    ...createDocument(name, width, height, layers), groups, guides,
-    importNotice: rasterized ? 'PSD открыт. Текст, фигуры и связанные объекты импортированы как растры.' : 'PSD/PSB открыт со слоями',
-  };
+  let placementMismatch = false;
+  if (!fallback && layers.length && (images.size || !psd.imageData)) {
+    const state = { ...createDocument(name, width, height, layers), groups, guides };
+    if (visiblePlacement && psd.imageData) {
+      materializeImages(null);
+      placementMismatch = !matchesSavedPreview(state, psd.imageData);
+    }
+    if (!placementMismatch) {
+      const opened = rasterized ? 'PSD/PSB открыт. Текст, фигуры и связанные объекты импортированы как растры.' :
+        'PSD/PSB открыт со слоями.';
+      return withImportedProfile(profile, 'rgb', (sourceProfile, notice, convert) => {
+        materializeImages(convert);
+        for (const layer of layers) layer.sourceProfile = sourceProfile;
+        return { ...state, importNotice: opened + notice };
+      });
+    }
+  }
   if (!psd.imageData) throw new Error('В файле нет доступного сведённого изображения для импорта.');
-  const layer = createLayer('Сведённое изображение', pixelsToCanvas(psd.imageData));
-  return {
-    ...createDocument(name, width, height, [layer]), guides,
-    importNotice: fallback ? 'Открыто сведённое изображение PSD/PSB: в стеке есть неподдерживаемые свойства.' : 'Открыто сведённое изображение PSD/PSB.',
-  };
+  const reason = placementMismatch ? ' Кэш размещённого объекта отличается от сохранённого сведения.' :
+    fallback ? ' В стеке есть неподдерживаемые свойства.' : '';
+  return withImportedProfile(profile, 'rgb', (sourceProfile, notice, convert) => {
+    convert?.(psd.imageData.data);
+    const layer = createLayer('Сведённое изображение', pixelsToCanvas(psd.imageData), { sourceProfile });
+    return {
+      ...createDocument(name, width, height, [layer]), guides,
+      importNotice: 'Открыто сведённое изображение PSD/PSB.' + reason + notice,
+    };
+  });
 }
 
 function rasterizeForPsd(layer) {
@@ -183,19 +239,25 @@ function exportMask(mask, x, y, enabled) {
   return { imageData, left: x, top: y, right: x + width, bottom: y + height, defaultColor: 0, disabled: !enabled };
 }
 
-export async function encodePhotoshop(state, flat, large) {
-  if (!flat && state.layers.some(layer => layer.adjustment || Object.values(layer.style ?? {}).some(activeStyle) || activeFilters(layer.filters))) {
+export async function encodePhotoshop(state, flat, large, renderFlat = composite) {
+  if (!flat && state.artboards?.length) {
+    throw new Error('Для проекта с монтажными областями выберите сведённый PSD/PSB или сохраните .plan.');
+  }
+  const styled = item => Object.values(item.style ?? {}).some(activeStyle);
+  if (!flat && (state.layers.some(layer => layer.adjustment || styled(layer) || activeFilters(layer.filters)) ||
+      state.groups.some(styled))) {
     throw new Error('В проекте есть корректирующие слои, стили или фильтры. Выберите сведённый PSD/PSB или сохраните .plan.');
   }
   const library = await psdCodec();
   const { width, height } = state;
   const output = canvas(width, height);
-  composite(state, output);
-  const psd = { width, height, canvas: output };
+  if (flat) await renderFlat(state, output);
+  else composite(state, output);
+  const psd = { width, height, canvas: output, imageResources: { iccProfile: await srgbProfile() } };
   if (state.guides?.length) {
-    psd.imageResources = { gridAndGuidesInformation: { guides: state.guides.map(({ axis, position }) => ({
+    psd.imageResources.gridAndGuidesInformation = { guides: state.guides.map(({ axis, position }) => ({
       direction: axis === 'x' ? 'vertical' : 'horizontal', location: position,
-    })) } };
+    })) };
   }
   if (flat) {
     psd.children = [{ name: 'Сведённое изображение', canvas: output }];

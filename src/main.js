@@ -1,40 +1,66 @@
 import {
   activeLayer, alignLayers, canAddLayer, createDocument, createLayer, distributeLayers, DocumentHistory,
-  editableCopy, expandGroupMask, hasRasterBudget, insertLayer, MAX_LAYER_OFFSET, MAX_SAVED_SELECTIONS, mergeLayers, mergePlan, moveLayers, rasterPixels, replaceImageSource, replaceNestedSource, resizedMask, withLayer,
+  editableCopy, expandGroupMask, hasRasterBudget, insertLayer, MAX_LAYER_OFFSET, MAX_SAVED_SELECTIONS,
+  mergeLayers, moveLayers, rasterPixels, replaceImageSource, replaceNestedSource, resizedMask, withLayer,
 } from './engine/document.js';
 import { ancestors, dissolveGroup, groupMap, hiddenGroups, isolatedGroup, moveGroup, PASS_THROUGH, placeInGroup, shiftGroupMasks, updateGroupTree, withGroup } from './engine/groups.js';
 import {
-  adjust, applyBrushCoverage, applyTonalBrush, brushCoverage, canvas, cloneCanvas, cloneStroke, combineSelections, composite,
-  createHealingBrush, filterPixels, flood, healStroke, invertMask, maskFromSelection, opaqueMask, resizeSelection,
-  selectionFromMask, selectionMask, shiftSelectionMasks,
-  selectionPath, stroke, useDocumentCoordinates, validSize,
+  applyBrushCoverage, applyTonalBrush, brushCoverage, brushSelectionMatte, canvas, clearSelectedPixels,
+  cloneCanvas, cloneStroke, combineSelections, createHealingBrush, drawSelectionMask, featherSelection,
+  fillFromSurroundings, fillLinearFromSurroundings, flood, healStroke, invertMask, maskFromSelection, opaqueMask,
+  paintSelection, resizeSelection,
+  selectionFromMask, selectionMask, selectionPath, shiftSelectionMasks, stroke, validSize,
 } from './engine/raster.js';
 import {
-  clipboardImage, exportBatch, exportDimensions, exportImage, exportRegion, frameExportFormats, frameImageTypes, loadDocument,
-  loadImageLayer, loadImageSequence, nestedSource, openNestedSource, projectBlob, saveProject,
+  correctChannelLayer, createAnimationRenderer, createChannelCopy, createLinearMerge,
+  developRawDocument, editLinearRaster, exportArtboard, exportBatch, exportDimensions, exportImage, exportRegion,
+  mergeLinearLayers, planDocumentMerge, planLinearMerge, renderDocumentRaster,
+  renderLinearDocument,
+  frameExportFormats, frameImageTypes, insertClipboardRaster, loadDocument,
+  loadImageLayer, loadImageSequence, nestedSource, openNestedSource, prepareClipboardCopy, projectBlob,
+  saveProject, warpLinearLayer,
 } from './engine/formats.js';
+import {
+  applyLinearBrush, applyLinearGradient, applyLinearLine, canEditLinearPixels, clearLinearSelection, floodLinearPixels,
+} from './engine/linear-edit.js';
+import { applyLinearHealing, applyLinearPatch, applyLinearStamp } from './engine/linear-retouch.js';
+import { workingRaster } from './engine/native-surfaces.js';
 import { orbitalPoster } from './engine/sample.js';
 import { layoutText, renderText, TEXT_FONTS, validText } from './engine/text.js';
 import { drawFigure, renderFigure, validFigure } from './engine/figure.js';
 import { icon } from './ui/icons.js';
-import { protectUnsavedDocument } from './ui/platform.js';
-import { readDrafts, storeDraft } from './ui/recovery.js';
+import { matchesClipboardToken, protectUnsavedDocument, writeClipboardPng } from './ui/platform.js';
+import { readDrafts, readWorkspace, readWorkspaceInfo, storeDraft, storeWorkspace } from './ui/recovery.js';
 import { pickLinkedImage, readLinkedImage, rememberLinkedImage } from './ui/links.js';
 import { createVectorEditor } from './ui/vector.js';
 import { setupPrint } from './ui/print.js';
+import { setupArtboards } from './ui/artboards.js';
+import { setupMacros } from './ui/macros.js';
+import { setupProof } from './ui/proof.js';
+import { setupGenerativeFill } from './ui/generative-fill.js';
+import { maskFill } from './engine/generative-fill.js';
+import { setupChannelCorrection } from './ui/channel-correction.js';
 import { createTimeline } from './ui/timeline.js';
 import { neutralCurve, neutralLevels, rgbChannels } from './engine/tone.js';
 import { neutralHsl } from './engine/hsl.js';
 import { balanceNumbers, neutralBalance } from './engine/balance.js';
 import { activeStyle, styleDefaults, validStyle } from './engine/styles.js';
 import { defaultFilters, validFilters } from './engine/filters.js';
-import { colorCoverage, selectionFromCoverage } from './engine/selection.js';
+import { createPreviewCache } from './engine/preview-cache.js';
+import { createLinearTileCache } from './engine/linear-tiles.js';
+import { retouchSources, sampleColor, sampleLinearSelection, sampleSelection } from './engine/sampling.js';
+import { applyLinearMacroStep, applyMacro, applyMacroStep } from './engine/macros.js';
 import { MAX_REGIONS, shiftRegions, validRegion } from './engine/regions.js';
+import { moveArtboards } from './engine/artboards.js';
 import { applyComposition, captureComposition, MAX_COMPOSITIONS, shiftCompositions } from './engine/compositions.js';
 import { frameInterval, frameSheetLayout, removeAnimationSource, suggestFrameColumns } from './engine/animation.js';
 import { guideAnchors, guideKey, guideSnap, MAX_GUIDES, moveGuides, validGuides } from './engine/guides.js';
 import { clippingBase, normalizeClipping } from './engine/clipping.js';
-import { cropBox, handleTransform, inverseMatrix, layerBounds, mapPoint, transformHandles } from './engine/geometry.js';
+import { cropBox, inverseMatrix, layerBounds, layerMatrix, mapPoint } from './engine/geometry.js';
+import {
+  changedWarpCorners, handleTransform, moveWarpCorner, projectPoint, transformHandles, warpCorners,
+  warpLayerRasters, warpProjection,
+} from './engine/transforms.js';
 
 const get = id => document.getElementById(id);
 const query = selector => document.querySelector(selector);
@@ -78,6 +104,7 @@ const curveKeys = ['curve1', 'curve2', 'curve3'];
 const hslKeys = ['hue', 'saturation', 'lightness'];
 const selectionMode = get('selection-mode');
 const cropRatio = get('crop-ratio');
+const transformMode = get('transform-mode');
 const cloneMode = get('clone-mode');
 const preciseForm = get('precise-form');
 const preciseKeys = ['x', 'y', 'rotation', 'scale', 'scaleY', 'skew'];
@@ -145,6 +172,8 @@ let maskPaint = 'hide';
 let selection = null;
 let polygonDraft = null;
 const selectionTints = new WeakMap();
+let selectionPreview = null;
+let warpDraft = null;
 let cropDraft = null;
 let grid = { visible: false, snap: false, step: 64, rulers: false, guidesVisible: true, guidesSnap: true };
 const rulerSize = 22;
@@ -167,9 +196,15 @@ let adjustmentDraft = null;
 let adjustmentFrame = 0;
 let stylePreviewFrame = 0;
 let styleDraft = null;
+let styledGroupId = null;
 let filtersPreviewFrame = 0;
 let draftId = crypto.randomUUID();
+const startupDraftId = draftId;
 let draftTimer = 0;
+let workspaceTimer = 0;
+let workspaceWrite = Promise.resolve();
+let workspaceRevision = 0;
+let storedTabStates = new Map();
 let recoveredDocument = false;
 let nestedTarget = null;
 const documents = [null];
@@ -178,13 +213,56 @@ let documentIndex = 0;
 let internalClipboard = null;
 
 const state = () => history.state;
-const previewPrint = setupPrint(get('print-dialog'));
+const previewCache = createPreviewCache();
+const linearPreview = {
+  cache: createLinearTileCache(), yieldFrame: () => new Promise(resolve => setTimeout(resolve, 0)),
+};
+let linearFrame = 0;
+let linearRevision = 0;
+const linearToggle = action('linear-rgb');
+
+function renderPreview(next, target = surface, transient = null) {
+  previewCache.render(next, target, transient);
+  if (target !== surface) return;
+  cancelAnimationFrame(linearFrame);
+  const revision = ++linearRevision;
+  linearToggle.textContent = next.linearRgb ? 'RGB Float32' : 'Линейный RGB';
+  linearToggle.title = 'Переключить линейное сведение документа';
+  if (!next.linearRgb || transient) return;
+  const isCurrent = () => revision === linearRevision;
+  linearFrame = requestAnimationFrame(() => {
+    void renderLinearDocument(next, target, isCurrent, linearPreview).catch(error => {
+      if (!isCurrent()) return;
+      linearToggle.textContent = 'RGB · 8 бит';
+      linearToggle.title = error.message;
+    });
+  });
+}
+const renderSnapshot = (next, target, isCurrent) => renderDocumentRaster(next, target, isCurrent,
+  { ...linearPreview, stage: false });
+const previewPrint = setupPrint(get('print-dialog'), renderSnapshot);
+const previewProof = setupProof(get('proof-dialog'), renderSnapshot);
+const showFillGenerator = setupGenerativeFill(get('fill-generator-dialog'), applyGeneratedFill);
+const editSourceChannels = setupChannelCorrection(get('channel-dialog'), applySourceChannels);
+const macroEditor = setupMacros(get('macro-dialog'), { apply: runWorkspaceMacro, status: message => status(message) });
 const currentLayer = () => activeLayer(state());
+const editArtboards = setupArtboards(get('artboard-dialog'), {
+  getState: state, selection: () => selection, commit,
+  exportBoard: (board, format) => exportArtboard(state(), board, format),
+});
 const editVectorMask = createVectorEditor(get('vector-dialog'), {
-  preview: (layer, vectorMask) => composite(withLayer(state(), layer.id, { vectorMask }), surface),
-  apply: (layer, vectorMask) => {
-    if (layer !== currentLayer() || layer.locked || JSON.stringify(vectorMask) === JSON.stringify(layer.vectorMask)) return;
-    commit(withLayer(state(), layer.id, { vectorMask }), vectorMask ? 'Векторная маска обновлена' : 'Векторная маска удалена');
+  preview: (layer, vectorMask) => renderPreview(withLayer(state(), layer.id, { vectorMask }), surface, vectorMask),
+  apply: (layer, vectorMask, contours) => {
+    if (layer !== currentLayer() || layer.locked) return;
+    const maskChanged = JSON.stringify(vectorMask) !== JSON.stringify(layer.vectorMask);
+    const current = state();
+    const sameContours = contours.length === current.contours.length &&
+      contours.every((entry, index) => entry === current.contours[index]);
+    if (!maskChanged && sameContours) return;
+    const next = maskChanged ? withLayer(current, layer.id, { vectorMask }) : current;
+    const message = maskChanged ? (vectorMask ? 'Векторная маска обновлена' : 'Векторная маска удалена') :
+      'Библиотека контуров обновлена';
+    commit({ ...next, contours: sameContours ? current.contours : contours }, message);
   },
   restore: drawSurface,
 });
@@ -248,11 +326,22 @@ function toolOptions() {
   action('saved-selections').hidden = !tool.selection;
   get('wand-options').hidden = currentTool !== 'wand';
   get('crop-tools').hidden = currentTool !== 'crop';
+  get('transform-options').hidden = currentTool !== 'transform';
+  const warping = currentTool === 'transform' && transformMode.value === 'warp';
+  const canWarp = warping && warpableLayer();
+  const hasWarpDraft = Boolean(canWarp && warpDraft?.layer === canWarp && changedWarpCorners(warpDraft.corners));
+  action('warp-apply').hidden = action('warp-cancel').hidden = !warping;
+  action('warp-apply').disabled = action('warp-cancel').disabled = !hasWarpDraft;
   const layer = currentLayer();
   action('clear').disabled = group ? !groupMaskAvailable : layer.locked || !visibleLayer(layer) ||
     (mask ? !layer.maskEnabled : Boolean(layer.text || layer.figure || layer.adjustment || layer.embedded));
   action('selection-mask').disabled = Boolean(group) || !canCreateSelectionMask();
-  const hint = group && !groupMaskAvailable ? groupMaskUnavailable(group) :
+  action('fill-surroundings').disabled = Boolean(group || paintingMask() || layer.locked || !visibleLayer(layer) ||
+    layer.text || layer.figure || layer.adjustment || layer.embedded);
+  action('fill-generator').disabled = !selection;
+  const hint = warping ? (canWarp ? 'Перетащите углы внутрь рамки · Enter применяет' :
+    'Выберите видимый разблокированный растровый слой без векторной маски') :
+    group && !groupMaskAvailable ? groupMaskUnavailable(group) :
     mask && !group && !layer.maskEnabled ? 'Маска выключена' : tool.hint;
   const toolHint = get('tool-hint');
   toolHint.hidden = Boolean(group && !hint);
@@ -277,6 +366,7 @@ for (const [name, tool] of Object.entries(tools)) {
 
 function selectTool(name) {
   if (gesture) return;
+  if (name !== 'transform') warpDraft = null;
   if (name !== 'polygon') polygonDraft = null;
   if (name !== 'crop') cropDraft = null;
   if (!tools[name].sampled) pickingCloneSource = false;
@@ -297,8 +387,10 @@ function syncProperties() {
   action('align-layers').disabled = movableCount < 2;
   action('distribute-x').disabled = movableCount < 3;
   action('distribute-y').disabled = movableCount < 3;
-  const merge = mergePlan(state(), selectedLayers());
+  const selected = selectedLayers();
+  const merge = planDocumentMerge(state(), selected);
   action('merge-layers').disabled = Boolean(merge.reason);
+  action('linear-merge').hidden = !planLinearMerge(state(), selected);
   const mergeReason = get('merge-reason');
   mergeReason.hidden = !merge.reason;
   mergeReason.textContent = merge.reason ?? '';
@@ -375,6 +467,7 @@ function syncProperties() {
   action('layer-style').textContent = layer.style ? 'Изменить стиль слоя' : 'Стиль слоя';
   action('layer-filters').disabled = layer.locked || Boolean(layer.adjustment);
   action('layer-filters').textContent = layer.filters ? 'Изменить фильтры слоя' : 'Фильтры слоя';
+  action('source-channels').disabled = !layer.sourceRaster;
   for (const name of ['apply-adjust', 'grayscale', 'invert', 'blur', 'sharpen', 'apply-saturation']) {
     action(name).disabled = layer.locked || !visibleLayer(layer) || paintingMask() ||
       Boolean(layer.text || layer.figure || layer.adjustment || layer.embedded);
@@ -525,6 +618,7 @@ function showGroupDialog(group = null) {
     .filter(item => !group || !ancestors(groups, item.id).includes(group.id))
     .map(item => new Option(groupPath(groups, item.id), item.id)));
   parent.value = (group ? group.parentId : currentLayer().groupId) ?? '';
+  parent.disabled = state().artboards.some(board => board.groupId === group?.id);
   form.elements.namedItem('blend').value = group?.blend ?? PASS_THROUGH;
   form.elements.namedItem('opacity').value = Math.round((group?.opacity ?? 1) * 100);
   const masks = form.elements.namedItem('mask-source');
@@ -551,7 +645,8 @@ function syncGroupMask() {
   const form = get('group-form');
   const fields = form.elements;
   const source = fields.namedItem('mask-source').value;
-  const previous = state().groups.find(group => group.id === editedGroupId)?.mask ?? null;
+  const group = state().groups.find(item => item.id === editedGroupId);
+  const previous = group?.mask ?? null;
   const saved = state().selections.find(entry => entry.id === source);
   const bounds = source === 'selection' ? selection : saved?.mask;
   const previousPixels = previous ? previous.surface.width * previous.surface.height : 0;
@@ -570,8 +665,9 @@ function syncGroupMask() {
   get('group-mask-toggle').hidden = !groupMaskDraft;
   const blendField = fields.namedItem('blend');
   const passThrough = Array.from(blendField.options).find(option => option.value === PASS_THROUGH);
-  passThrough.disabled = Boolean(groupMaskDraft);
-  if (groupMaskDraft && blendField.value === PASS_THROUGH) blendField.value = 'source-over';
+  const artboard = state().artboards.some(board => board.groupId === group?.id);
+  passThrough.disabled = Boolean(groupMaskDraft || group?.style || artboard);
+  if (passThrough.disabled && blendField.value === PASS_THROUGH) blendField.value = 'source-over';
 }
 
 function syncGroupCompositing() {
@@ -649,6 +745,12 @@ function renderGroup(group) {
   visibility.addEventListener('click', () => updateGroup(group.id, { visible: !group.visible }));
   const rename = makeIconButton('text', 'Свойства группы');
   rename.addEventListener('click', () => showGroupDialog(group));
+  const style = makeIconButton('adjustment', 'Стиль группы');
+  style.dataset.layerControl = 'group-style-' + group.id;
+  style.classList.toggle('group-style-present', Object.values(group.style ?? {}).some(activeStyle));
+  style.addEventListener('click', () => {
+    if (!busy && !gesture) showStyle(group.style, group.id);
+  });
   const mask = makeIconButton('mask', group.mask ? 'Рисовать по маске группы' : 'Добавить маску группы');
   mask.dataset.layerControl = 'group-mask-' + group.id;
   mask.classList.toggle('group-mask-present', Boolean(group.mask?.enabled));
@@ -668,7 +770,7 @@ function renderGroup(group) {
     });
     return button;
   });
-  row.append(title, ...orderButtons, mask, visibility, rename, ungroup);
+  row.append(title, ...orderButtons, mask, style, visibility, rename, ungroup);
   return row;
 }
 
@@ -681,7 +783,8 @@ get('group-form').addEventListener('input', event => {
   groupPreviewFrame = requestAnimationFrame(() => {
     if (!get('group-dialog').open) return;
     const options = groupCompositing();
-    composite({ ...state(), groups: state().groups.map(group => group.id === editedGroupId ? { ...group, ...options } : group) }, surface);
+    renderPreview({ ...state(), groups: state().groups.map(group =>
+      group.id === editedGroupId ? { ...group, ...options } : group) });
   });
 });
 
@@ -749,7 +852,9 @@ function positionCanvas() {
 function drawSurface() {
   if (surface.width !== state().width) surface.width = state().width;
   if (surface.height !== state().height) surface.height = state().height;
-  composite(state(), surface);
+  const liveRaster = gesture?.type === 'stroke' ? gesture.raster :
+    gesture?.type === 'clone' ? gesture.layer.surface : null;
+  renderPreview(state(), surface, liveRaster);
 }
 
 function boxBetween(a, b) {
@@ -778,17 +883,44 @@ function drawOverlay() {
   if (group) drawGroupMaskPreview(context, group.mask);
   if (grid.visible && grid.step * view.scale >= 6) drawGrid(context);
   if ((grid.guidesVisible && state().guides.length) || gesture?.type === 'guide') drawGuides(context);
+  if (state().artboards.length) {
+    context.save();
+    context.strokeStyle = '#b1c8f4';
+    context.lineWidth = 1 / view.scale;
+    context.setLineDash([4 / view.scale, 4 / view.scale]);
+    for (const { x, y, width, height } of state().artboards) context.strokeRect(x, y, width, height);
+    context.restore();
+  }
   if (['shape', 'raster-drag'].includes(gesture?.type)) {
     context.globalAlpha = .58;
-    if (selection) {
-      selectionPath(context, selection);
-      context.clip();
-    }
-    if (gesture.type === 'shape') {
-      const box = boxBetween(gesture.start, gesture.last);
-      drawFigure(context, newFigure(box), box.x, box.y);
+    const draw = paint => {
+      if (gesture.type === 'shape') {
+        const box = boxBetween(gesture.start, gesture.last);
+        drawFigure(paint, newFigure(box), box.x, box.y);
+      } else {
+        drawRasterDrag(paint, gesture.start, gesture.last);
+      }
+    };
+    if (selection?.mask) {
+      selectionPreview ??= canvas(width, height);
+      if (selectionPreview.width !== width) selectionPreview.width = width;
+      if (selectionPreview.height !== height) selectionPreview.height = height;
+      const paint = selectionPreview.getContext('2d');
+      paint.clearRect(0, 0, width, height);
+      paint.save();
+      paint.setTransform(context.getTransform());
+      draw(paint);
+      paint.globalCompositeOperation = 'destination-in';
+      drawSelectionMask(paint, selection);
+      paint.restore();
+      context.resetTransform();
+      context.drawImage(selectionPreview, 0, 0);
     } else {
-      drawRasterDrag(context, gesture.start, gesture.last);
+      if (selection) {
+        selectionPath(context, selection);
+        context.clip();
+      }
+      draw(context);
     }
   }
   context.restore();
@@ -816,17 +948,25 @@ function drawOverlay() {
       context.strokeRect(left, top, right - left, bottom - top);
     }
   }
-  if (currentTool === 'transform' && transformableLayer()) drawTransformFrame(context);
+  if (currentTool === 'transform') {
+    if (transformMode.value === 'warp') {
+      const layer = warpableLayer();
+      if (layer) drawWarpFrame(context, layer);
+    } else if (transformableLayer()) drawTransformFrame(context);
+  }
   const box = gesture?.type === 'marquee' ? gestureSelection(gesture) : selection;
   if (box?.width && box.height) {
-    if (box.kind === 'combined') {
+    if (box.kind === 'combined' || box.mask) {
       if (!selectionTints.has(box)) {
         const tint = canvas(box.width, box.height);
         const paint = tint.getContext('2d');
+        paint.save();
         paint.translate(-box.x, -box.y);
-        selectionPath(paint, box);
+        drawSelectionMask(paint, box);
+        paint.restore();
+        paint.globalCompositeOperation = 'source-in';
         paint.fillStyle = '#63e8c344';
-        paint.fill();
+        paint.fillRect(0, 0, box.width, box.height);
         selectionTints.set(box, tint);
       }
       context.drawImage(selectionTints.get(box), box.x, box.y);
@@ -984,6 +1124,106 @@ function transformableLayer() {
     (!layer.adjustment || (layer.mask && layer.maskEnabled) || layer.vectorMask?.enabled) ? layer : null;
 }
 
+function warpableLayer() {
+  const layer = transformableLayer();
+  return layer && !layer.adjustment && !layer.text && !layer.figure && !layer.embedded && !layer.vectorMask ?
+    layer : null;
+}
+
+function drawWarpFrame(context, layer) {
+  const corners = warpDraft?.layer === layer ? warpDraft.corners : warpCorners();
+  const projection = warpProjection(corners);
+  const matrix = layerMatrix(layer);
+  const { width, height } = layer.surface;
+  const display = ({ x, y }) => mapPoint(matrix, x * width, y * height);
+  const project = (x, y) => display(projectPoint(projection, x, y));
+  const handles = corners.map(display);
+  context.strokeStyle = '#a1f4da';
+  context.lineWidth = 1 / view.scale;
+  context.beginPath();
+  const segment = (first, last) => {
+    context.moveTo(first.x, first.y);
+    context.lineTo(last.x, last.y);
+  };
+  for (let index = 0; index < 4; index++) segment(handles[index], handles[(index + 1) % 4]);
+  for (const part of [1 / 3, 2 / 3]) {
+    segment(project(part, 0), project(part, 1));
+    segment(project(0, part), project(1, part));
+  }
+  context.stroke();
+  for (const { x, y } of handles) {
+    const radius = 4.5 / view.scale;
+    context.fillStyle = '#21282e';
+    context.fillRect(x - radius, y - radius, radius * 2, radius * 2);
+    context.strokeRect(x - radius, y - radius, radius * 2, radius * 2);
+  }
+}
+
+function startWarp(point) {
+  const layer = warpableLayer();
+  if (!layer) return;
+  const corners = warpDraft?.layer === layer ? warpDraft.corners : warpCorners();
+  const matrix = layerMatrix(layer);
+  const { width, height } = layer.surface;
+  let corner = -1;
+  let distance = 9 / view.scale;
+  for (const [index, { x, y }] of corners.entries()) {
+    const handle = mapPoint(matrix, x * width, y * height);
+    const next = Math.hypot(handle.x - point.x, handle.y - point.y);
+    if (next <= distance) {
+      corner = index;
+      distance = next;
+    }
+  }
+  if (corner < 0) return;
+  const inverse = inverseMatrix(matrix);
+  const start = mapPoint(inverse, point.x, point.y);
+  gesture = { type: 'warp', layer, corner, inverse, start, corners, previousDraft: warpDraft };
+}
+
+function moveWarp(point) {
+  const { layer, corner, inverse, start, corners } = gesture;
+  const next = mapPoint(inverse, point.x, point.y);
+  const origin = corners[corner];
+  const updated = moveWarpCorner(warpDraft?.layer === layer ? warpDraft.corners : corners, corner, {
+    x: origin.x + (next.x - start.x) / layer.surface.width,
+    y: origin.y + (next.y - start.y) / layer.surface.height,
+  });
+  warpDraft = { layer, corners: updated };
+}
+
+function resetWarp() {
+  warpDraft = null;
+  toolOptions();
+  drawOverlay();
+}
+
+async function applyWarp() {
+  const layer = warpableLayer();
+  if (!layer || warpDraft?.layer !== layer || !changedWarpCorners(warpDraft.corners)) return;
+  const previous = state();
+  const draft = warpDraft;
+  if (!canEditLinearPixels(previous, layer)) {
+    const pixels = warpLayerRasters(layer, draft.corners);
+    warpDraft = null;
+    commit(withLayer(previous, layer.id, pixels), 'Деформация слоя');
+    return;
+  }
+  busy = true;
+  try {
+    const next = await warpLinearLayer(previous, layer, draft.corners, linearPreview.yieldFrame);
+    if (state() !== previous || warpDraft !== draft || next === previous) return;
+    warpDraft = null;
+    commit(next, 'Деформация слоя');
+  } catch (error) {
+    status(error.message);
+  } finally {
+    busy = false;
+  }
+}
+
+transformMode.addEventListener('change', resetWarp);
+
 function drawTransformFrame(context) {
   const { corners, handles, top } = transformHandles(currentLayer(), 25 / view.scale);
   const rotate = handles[0];
@@ -1037,6 +1277,7 @@ function resize() {
 new ResizeObserver(resize).observe(viewport);
 
 function refresh() {
+  if (warpDraft?.layer !== currentLayer()) warpDraft = null;
   if (!groupMaskTarget()) {
     groupMaskTargetId = null;
     previewGroupMask = false;
@@ -1044,6 +1285,7 @@ function refresh() {
   get('document-name').textContent = state().name;
   action('update-nested').hidden = !nestedTarget;
   get('document-size').textContent = `${state().width} × ${state().height} px`;
+  linearToggle.setAttribute('aria-pressed', String(Boolean(state().linearRgb)));
   syncGridButton();
   renderDocumentTabs();
   action('undo').disabled = !history.past.length;
@@ -1111,6 +1353,9 @@ function duplicateLayer() {
     flipX: layer.flipX, flipY: layer.flipY,
     adjustment: layer.adjustment,
     embedded: layer.embedded,
+    sourceProfile: layer.sourceProfile,
+    sourceRaster: layer.sourceRaster,
+    channelCorrections: layer.channelCorrections,
     style: layer.style,
     filters: layer.filters,
   });
@@ -1172,10 +1417,11 @@ function renderHistory() {
 }
 
 function editPixels(operation, message, target = 'surface') {
-  if (!requireEditable(target)) return;
+  if (!requireEditable(target)) return false;
   const layer = editableCopy(state(), target);
-  if (operation(layer) === false) return;
+  if (operation(layer) === false) return false;
   commit(withLayer(state(), layer.id, { [target]: layer[target] }), message);
+  return true;
 }
 
 function readAdjustment() {
@@ -1219,7 +1465,7 @@ function previewAdjustment() {
     const { layer, creating } = adjustmentDraft;
     const preview = creating ? insertLayer(state(), { ...layer, adjustment }) :
       withLayer(state(), layer.id, { adjustment });
-    composite(preview, surface);
+    renderPreview(preview);
   });
 }
 
@@ -1314,7 +1560,7 @@ function previewFilters() {
   for (const key of filterKeys) get('filter-' + key).textContent = filters[key];
   cancelAnimationFrame(filtersPreviewFrame);
   filtersPreviewFrame = requestAnimationFrame(() => {
-    if (filtersDialog.open) composite(withLayer(state(), state().activeId, { filters }), surface);
+    if (filtersDialog.open) renderPreview(withLayer(state(), state().activeId, { filters }), surface, filters);
   });
 }
 
@@ -1382,19 +1628,38 @@ function previewStyle() {
   get('style-active').textContent = enabled.length ? 'Применяются: ' + enabled.join(', ') : 'Эффекты выключены';
   cancelAnimationFrame(stylePreviewFrame);
   stylePreviewFrame = requestAnimationFrame(() => {
-    if (styleDialog.open) composite(withLayer(state(), state().activeId, { style: styleDraft }), surface);
+    if (!styleDialog.open) return;
+    const style = Object.keys(styleDraft).length ? styleDraft : null;
+    renderPreview(installedStyle(style), surface, style);
   });
 }
 
-function showLayerStyle() {
-  const layer = currentLayer();
-  if (layer.locked || layer.adjustment) return;
-  styleDraft = { ...layer.style };
+function styledGroup() {
+  return state().groups.find(group => group.id === styledGroupId);
+}
+
+function installedStyle(style) {
+  const group = styledGroup();
+  if (!group) return withLayer(state(), state().activeId, { style });
+  const blend = style && !isolatedGroup(group) ? 'source-over' : group.blend;
+  return withGroup(state(), group.id, { style, blend });
+}
+
+function showStyle(style, groupId = null) {
+  styledGroupId = groupId;
+  styleDraft = { ...style };
+  get('style-title').textContent = groupId === null ? 'Стиль слоя' : 'Стиль группы';
+  get('group-style-note').hidden = groupId === null || isolatedGroup(styledGroup());
   styleSelect.value = styleNames.find(type => styleDraft[type]?.enabled) ??
     styleNames.find(type => styleDraft[type]) ?? styleNames[0];
   setStyleFields();
   styleDialog.showModal();
   previewStyle();
+}
+
+function showLayerStyle() {
+  const layer = currentLayer();
+  if (!layer.locked && !layer.adjustment) showStyle(layer.style);
 }
 
 styleForm.addEventListener('input', event => {
@@ -1414,18 +1679,21 @@ styleForm.addEventListener('input', event => {
 });
 styleForm.addEventListener('submit', event => {
   event.preventDefault();
-  const layer = currentLayer();
+  const group = styledGroup();
+  const target = styledGroupId === null ? currentLayer() : group;
   const style = Object.keys(styleDraft).length ? styleDraft : null;
-  if (layer.locked || layer.adjustment || (style && !validStyle(style))) return;
+  if (!target || target.locked || target.adjustment || (style && !validStyle(style))) return;
   styleDialog.close();
-  if (!stylesMatch(layer.style, style)) {
-    commit(withLayer(state(), layer.id, { style }), style ? 'Стиль слоя обновлён' : 'Стиль слоя удалён');
+  if (!stylesMatch(target.style, style)) {
+    const subject = group ? 'Стиль группы' : 'Стиль слоя';
+    commit(installedStyle(style), subject + (style ? ' обновлён' : ' удалён'));
   }
 });
 styleDialog.addEventListener('close', () => {
   if (styleDialog.open) return;
   cancelAnimationFrame(stylePreviewFrame);
   styleDraft = null;
+  styledGroupId = null;
   drawSurface();
 });
 
@@ -1510,7 +1778,7 @@ function addFigure(box) {
       status('Фигура вне выделенной области');
       return;
     }
-    if (selection.kind || left || top || right !== width || bottom !== height) clip = selection;
+    if (selection.kind || selection.mask || left || top || right !== width || bottom !== height) clip = selection;
   }
   if (!canAddLayer(state(), width * height * (clip ? 2 : 1))) {
     status('Достигнут лимит количества или размера слоёв');
@@ -1522,9 +1790,7 @@ function addFigure(box) {
     const context = mask.getContext('2d');
     context.save();
     context.translate(-x, -y);
-    selectionPath(context, clip);
-    context.fillStyle = '#fff';
-    context.fill();
+    drawSelectionMask(context, clip);
     context.restore();
   }
   const name = tools[figure.kind].title || tools[figure.kind].label;
@@ -1641,9 +1907,10 @@ function cropTo(frame) {
   const layers = state().layers.map(layer => ({ ...layer, x: layer.x - x, y: layer.y - y }));
   const groups = shiftGroupMasks(state().groups, -x, -y);
   const compositions = shiftCompositions(state(), -x, -y);
-  if (!compositions || [...layers, ...groups.flatMap(group => group.mask ? [group.mask] : [])]
+  const artboards = moveArtboards(state().artboards, -x, -y);
+  if (!compositions || [...layers, ...artboards, ...groups.flatMap(group => group.mask ? [group.mask] : [])]
     .some(item => Math.abs(item.x) > MAX_LAYER_OFFSET || Math.abs(item.y) > MAX_LAYER_OFFSET)) {
-    status('Координаты слоя, маски или варианта монтажа выходят за допустимые пределы');
+    status('Новые координаты выходят за допустимые пределы');
     return;
   }
   selection = null;
@@ -1653,7 +1920,8 @@ function cropTo(frame) {
   const regions = shiftRegions(state().regions, -x, -y, width, height);
   const selections = shiftSelectionMasks(state().selections, -x, -y, width, height);
   const guides = moveGuides(state().guides, -x, -y, width, height);
-  commit({ ...state(), width, height, layers, groups, regions, selections, compositions, guides }, 'Холст кадрирован');
+  commit({ ...state(), width, height, layers, groups, regions, artboards, selections, compositions, guides },
+    'Холст кадрирован');
   fit();
 }
 
@@ -1676,34 +1944,114 @@ preciseForm.addEventListener('submit', event => {
   }
 });
 
+async function editPrecisePixels(previous, layer, operation, message, unchanged = 'Пиксели слоя не изменились') {
+  if (busy || gesture || state() !== previous) return;
+  busy = true;
+  try {
+    const next = await editLinearRaster(previous, layer, operation, linearPreview.yieldFrame);
+    if (state() !== previous) return;
+    if (next === previous) {
+      status(unchanged);
+      return false;
+    }
+    commit(next, message);
+    return true;
+  } catch (error) {
+    status(error.message);
+  } finally {
+    busy = false;
+    if (state() === previous) drawSurface();
+  }
+}
+
 function clearSelection() {
   if (!selection) return;
   const group = groupMaskTarget();
   if (group) {
     if (!requireGroupMask(group)) return;
     const mask = { ...group.mask, surface: cloneCanvas(group.mask.surface) };
-    const context = mask.surface.getContext('2d');
-    context.save();
-    useDocumentCoordinates(context, groupMaskGeometry(mask), selection);
-    context.clearRect(selection.x, selection.y, selection.width, selection.height);
-    context.restore();
+    clearSelectedPixels(mask.surface, groupMaskGeometry(mask), selection);
     commit(withGroup(state(), group.id, { mask }), 'Область скрыта маской группы');
     return;
   }
   const target = paintingMask() ? 'mask' : 'surface';
-  editPixels(layer => {
-    const context = layer[target].getContext('2d');
-    context.save();
-    useDocumentCoordinates(context, layer, selection);
-    context.clearRect(selection.x, selection.y, selection.width, selection.height);
-    context.restore();
-  }, target === 'mask' ? 'Область скрыта маской' : 'Область очищена', target);
+  const layer = currentLayer();
+  if (target === 'surface' && canEditLinearPixels(state(), layer)) {
+    const clip = selection;
+    if (requireEditable(target)) {
+      void editPrecisePixels(state(), layer, raster => clearLinearSelection(raster, layer, clip), 'Область очищена');
+    }
+    return;
+  }
+  editPixels(layer => clearSelectedPixels(layer[target], layer, selection),
+    target === 'mask' ? 'Область скрыта маской' : 'Область очищена', target);
 }
 
 function canCreateSelectionMask() {
   const layer = currentLayer();
   return selection && !layer.mask && !layer.locked &&
     hasRasterBudget(state(), layer.surface.width * layer.surface.height);
+}
+
+function fillSelectedFromSurroundings() {
+  if (!selection) return;
+  const previous = state();
+  const layer = currentLayer();
+  const unchanged = 'Окружающие пиксели не дали изменений в выделении';
+  if (canEditLinearPixels(previous, layer)) {
+    if (!requireEditable()) return;
+    const clip = selection;
+    void editPrecisePixels(previous, layer,
+      raster => fillLinearFromSurroundings(raster, clip, layer), 'Заполнено по окружению', unchanged);
+    return;
+  }
+  if (!editPixels(layer => fillFromSurroundings(layer.surface, selection, layer), 'Заполнено по окружению')) {
+    status(unchanged);
+  }
+}
+
+async function applyFillToPreciseLayer(snapshot, layer, area, candidate, isCurrent) {
+  const previous = snapshot.state;
+  busy = true;
+  try {
+    const next = await editLinearRaster(previous, layer,
+      raster => applyLinearPatch(raster, layer, candidate, area, snapshot.selection), linearPreview.yieldFrame);
+    if (!isCurrent()) return '';
+    if (state() !== previous || selection !== snapshot.selection) return 'Исходник изменился. Постройте новый вариант.';
+    if (next === previous) return 'Вариант не изменил пиксели слоя.';
+    commit(next, 'Вариант нанесён на слой');
+    return '';
+  } catch (error) {
+    return error.message;
+  } finally {
+    busy = false;
+  }
+}
+
+function applyGeneratedFill(snapshot, frame, candidate, mode, isCurrent) {
+  if (draftId !== snapshot.documentId || busy || gesture) return 'Вернитесь к документу, где создан вариант.';
+  const current = state();
+  if (mode === 'active') {
+    if (current !== snapshot.state || selection !== snapshot.selection) {
+      return 'Исходник изменился. Выберите новый слой для этого варианта.';
+    }
+    const layer = currentLayer();
+    if (canEditLinearPixels(current, layer)) {
+      if (!requireEditable()) return 'Выберите видимый разблокированный растровый слой.';
+      return applyFillToPreciseLayer(snapshot, layer, frame.region, candidate, isCurrent);
+    }
+    const { x, y } = frame.region;
+    const changed = editPixels(layer => {
+      paintSelection(layer.surface, layer, snapshot.selection, paint => paint.drawImage(candidate, x, y));
+    }, 'Вариант нанесён на слой');
+    return changed ? '' : 'Выберите видимый разблокированный растровый слой.';
+  }
+  const { x, y, width, height } = frame.selected;
+  if (x + width > current.width || y + height > current.height) return 'Холст изменился. Постройте новый вариант.';
+  if (!canAddLayer(current, width * height)) return 'Достигнут предел количества или размера слоёв.';
+  const layer = createLayer('Вариант заполнения', maskFill(frame, candidate), { x, y });
+  commit(insertLayer(current, layer), 'Добавлен вариант заполнения');
+  return '';
 }
 
 get('selection-mask-form').addEventListener('submit', event => {
@@ -1721,7 +2069,8 @@ function applyEffect(effect) {
   const brightness = Number(get('brightness').value);
   const contrast = Number(get('contrast').value);
   if (effect === 'tone' && !brightness && !contrast) return;
-  editPixels(layer => adjust(layer.surface, effect, brightness, contrast, selection, layer), 'Коррекция применена');
+  const parameters = effect === 'tone' ? { brightness, contrast } : {};
+  editWithMacroCommand({ command: effect, parameters }, 'Коррекция применена');
   if (effect === 'tone') {
     for (const name of ['brightness', 'contrast']) {
       get(name).value = 0;
@@ -1734,11 +2083,23 @@ function applyFilter(effect) {
   const amount = Number(get('saturation').value);
   if (effect === 'saturation' && !amount) return;
   const message = { blur: 'Применено размытие', sharpen: 'Резкость усилена', saturation: 'Насыщенность изменена' }[effect];
-  editPixels(layer => filterPixels(layer.surface, effect, amount, selection, layer), message);
+  const parameters = effect === 'saturation' ? { amount } : {};
+  editWithMacroCommand({ command: effect, parameters }, message);
   if (effect === 'saturation') {
     get('saturation').value = 0;
     get('saturation-value').textContent = '0';
   }
+}
+
+async function editWithMacroCommand(step, message) {
+  const previous = state();
+  const layer = currentLayer();
+  const clip = selection;
+  const changed = canEditLinearPixels(previous, layer) ?
+    requireEditable() && await editPrecisePixels(previous, layer,
+      raster => applyLinearMacroStep(raster, layer, step, clip), message) :
+    editPixels(copy => applyMacroStep(copy, step, clip), message);
+  if (changed) macroEditor.capture(step, Boolean(clip));
 }
 
 for (const control of [color, endColor, size]) {
@@ -1766,7 +2127,7 @@ blend.addEventListener('change', () => commitLayer(state().activeId, { blend: bl
 opacity.addEventListener('input', () => {
   const percent = Number(opacity.value);
   get('opacity-value').textContent = percent + '%';
-  composite(withLayer(state(), state().activeId, { opacity: percent / 100 }), surface);
+  renderPreview(withLayer(state(), state().activeId, { opacity: percent / 100 }));
 });
 opacity.addEventListener('change', () => {
   const next = Number(opacity.value) / 100;
@@ -1785,7 +2146,7 @@ for (const { field, output, property, factor, unit } of transforms) {
   field.addEventListener('input', () => {
     if (gesture || busy) return;
     output.textContent = field.value + unit;
-    composite(withLayer(state(), state().activeId, changes()), surface);
+    renderPreview(withLayer(state(), state().activeId, changes()));
   });
   field.addEventListener('change', () => {
     if (gesture || busy) {
@@ -1856,24 +2217,48 @@ function invertSelection() {
   showSelection(selection ? combineSelections(wholeSelection(), selection, 'subtract') : wholeSelection());
 }
 
-get('selection-resize-form').addEventListener('submit', event => {
+const selectionResizeForm = get('selection-resize-form');
+const selectionRadius = selectionResizeForm.elements.namedItem('radius');
+selectionResizeForm.elements.namedItem('change').addEventListener('change', event => {
+  selectionRadius.min = event.target.value === 'feather' ? '0' : '1';
+  if (selectionRadius.value === '0' && selectionRadius.min === '1') selectionRadius.value = '1';
+});
+
+selectionResizeForm.addEventListener('submit', event => {
   event.preventDefault();
   if (!selection) return;
   const data = new FormData(event.target);
   const radius = Number(data.get('radius'));
-  if (!Number.isInteger(radius) || radius < 1 || radius > 64) return;
+  const change = data.get('change');
+  if (!Number.isInteger(radius) || radius < Number(selectionRadius.min) || radius > 64) return;
   get('selection-resize-dialog').close();
   polygonDraft = null;
-  showSelection(resizeSelection(selection, state().width, state().height, radius, data.get('change') === 'grow'));
+  const { width, height } = state();
+  showSelection(change === 'feather' ? featherSelection(selection, width, height, radius) :
+    resizeSelection(selection, width, height, radius, change === 'grow'));
 });
 
-function selectColor(point) {
-  const { width, height } = state();
-  const image = surface.getContext('2d').getImageData(0, 0, width, height);
-  const coverage = colorCoverage(image, Math.floor(point.x), Math.floor(point.y),
-    get('wand-tolerance').valueAsNumber, get('wand-contiguous').checked);
-  const next = selectionFromCoverage(0, 0, width, height, pixel => coverage[pixel] === 1);
-  showSelection(combineSelections(selection, next, selectionMode.value));
+async function selectColor(point) {
+  const tolerance = get('wand-tolerance').valueAsNumber;
+  const contiguous = get('wand-contiguous').checked;
+  const previous = state();
+  if (!previous.linearRgb) {
+    const next = sampleSelection(surface, point, tolerance, contiguous);
+    showSelection(combineSelections(selection, next, selectionMode.value));
+    return;
+  }
+  const clip = selection;
+  const mode = selectionMode.value;
+  busy = true;
+  try {
+    const isCurrent = () => state() === previous && selection === clip;
+    const next = await sampleLinearSelection(previous, point, tolerance, contiguous, { ...linearPreview, isCurrent });
+    if (isCurrent()) showSelection(combineSelections(clip, next, mode));
+  } catch (error) {
+    status(error.message);
+  } finally {
+    busy = false;
+  }
 }
 
 function finishPolygon() {
@@ -1895,16 +2280,16 @@ function addPolygonPoint(point) {
 }
 
 function drawStroke(from, to) {
-  const { layer, raster, settings, coverage, original, clip } = gesture;
+  const { layer, raster, settings, coverage, original, clip, matte } = gesture;
   if (!coverage) {
     stroke(raster, from, to, { ...settings, selection: clip, layer });
     return;
   }
   brushCoverage(coverage, layer, from, to, settings, clip);
   if (settings.tonal) {
-    gesture.painted = applyTonalBrush(layer, original, coverage, from, to, settings) || gesture.painted;
+    gesture.painted = applyTonalBrush(layer, original, coverage, from, to, settings, matte) || gesture.painted;
   } else {
-    applyBrushCoverage(raster, original, coverage, settings.opacity, settings.erase);
+    applyBrushCoverage(raster, original, coverage, settings.opacity, settings.erase, matte);
   }
 }
 
@@ -1919,6 +2304,8 @@ function canUseToolOnGroupMask(name) {
 function startStroke(event, point, target, group = null) {
   const previous = state();
   const tonal = tools[currentTool].tonal ? currentTool : null;
+  const active = currentLayer();
+  const preciseLayer = target === 'surface' && canEditLinearPixels(previous, active) ? active : null;
   const settings = {
     ...(tonal ? brushSettings.brush : brushSettings[currentTool]),
     color: target === 'surface' && !tonal ? color.value : '#ffffff',
@@ -1953,13 +2340,15 @@ function startStroke(event, point, target, group = null) {
     raster = layer[target];
     next = withLayer(previous, layer.id, { [target]: raster });
   }
-  const needsCoverage = tonal || settings.hardness < 100 || settings.opacity < 100 ||
+  const matte = brushSelectionMatte(raster, layer, clip, Boolean(tonal || preciseLayer));
+  const needsCoverage = matte || tonal || preciseLayer || settings.hardness < 100 || settings.opacity < 100 ||
     (settings.pressure && event.pointerType === 'pen');
   const coverage = needsCoverage ? canvas(raster.width, raster.height) : null;
-  if (tonal) coverage.getContext('2d', { willReadFrequently: true });
+  if (tonal || preciseLayer) coverage.getContext('2d', { willReadFrequently: true });
   const last = brushPoint(point, event, settings);
   history.state = next;
-  gesture = { type: 'stroke', previous, last, target, settings, coverage, original, layer, raster, clip, painted: false };
+  gesture = { type: 'stroke', previous, last, target, settings, coverage, original, layer, raster, clip, matte,
+    preciseLayer, painted: false };
   drawStroke(last, last);
   drawSurface();
 }
@@ -2022,35 +2411,30 @@ function startRetouch(point) {
   const previous = state();
   const healing = currentTool === 'heal' || automatic;
   const sizePx = Number(size.value);
-  let backdrop = null;
-  if (healing) {
-    backdrop = canvas(previous.width, previous.height);
-    backdrop.getContext('2d', { willReadFrequently: true }).drawImage(surface, 0, 0);
+  const samples = retouchSources(previous, surface, automatic ? null : cloneOrigin.layerId, healing);
+  if (!samples) {
+    status('Исходный слой недоступен. Укажите новую точку');
+    return;
   }
-  let source;
-  if (!automatic && cloneOrigin.layerId !== null) {
-    const sampleLayer = previous.layers.find(layer => layer.id === cloneOrigin.layerId);
-    if (!sampleLayer || sampleLayer.adjustment) {
-      status('Исходный слой недоступен. Укажите новую точку');
-      return;
-    }
-    source = canvas(previous.width, previous.height);
-    if (healing) source.getContext('2d', { willReadFrequently: true });
-    composite({ groups: [], layers: [{ ...sampleLayer, visible: true, opacity: 1, blend: 'source-over' }] }, source);
-  } else {
-    source = backdrop ?? cloneCanvas(surface);
-  }
+  const { source, backdrop } = samples;
+  const active = currentLayer();
+  const preciseRetouch = canEditLinearPixels(previous, active) ?
+    { points: [], sourceId: automatic ? null : cloneOrigin.layerId, selection, layer: active } : null;
   const layer = editableCopy(previous);
   const offset = automatic ? null : { x: point.x - cloneOrigin.x, y: point.y - cloneOrigin.y };
   history.state = withLayer(previous, layer.id, { surface: layer.surface });
   const healingBrush = healing ? createHealingBrush(source, backdrop, sizePx) : null;
-  gesture = { type: 'clone', previous, layer, source, offset, last: point, size: sizePx, healingBrush, automatic, painted: false };
+  gesture = {
+    type: 'clone', previous, layer, source, offset, last: point, size: sizePx, healingBrush, automatic,
+    preciseRetouch, painted: false,
+  };
   drawRetouch(gesture, point, point);
   drawSurface();
 }
 
 function drawRetouch(operation, from, to) {
   const { layer, source, offset, size, healingBrush } = operation;
+  operation.preciseRetouch?.points.push(to);
   if (healingBrush) {
     if (healStroke(layer, healingBrush, offset, from, to, selection)) operation.painted = true;
   } else {
@@ -2080,6 +2464,26 @@ function drawRasterDrag(context, from, to) {
   gradient.addColorStop(1, endColor.value);
   context.fillStyle = gradient;
   context.fillRect(0, 0, state().width, state().height);
+}
+
+function applyRasterDrag({ start, last }) {
+  const current = state();
+  const layer = currentLayer();
+  const isLine = currentTool === 'line';
+  const message = isLine ? 'Линия нарисована' : 'Градиент нанесён';
+  if (canEditLinearPixels(current, layer)) {
+    if (!requireEditable()) return;
+    const movement = { from: start, to: last, selection };
+    const options = isLine ? { ...movement, color: color.value, size: Number(size.value) } :
+      { ...movement, startColor: color.value, endColor: endColor.value,
+      frame: { x: 0, y: 0, width: current.width, height: current.height } };
+    const apply = isLine ? applyLinearLine : applyLinearGradient;
+    void editPrecisePixels(current, layer, raster => apply(raster, layer, options), message);
+    return;
+  }
+  editPixels(copy => {
+    paintSelection(copy.surface, copy, selection, context => drawRasterDrag(context, start, last));
+  }, message);
 }
 
 function beginLayerMove(layers, point) {
@@ -2158,7 +2562,8 @@ function pointerStart(event) {
     event.preventDefault();
     return;
   } else if (currentTool === 'transform') {
-    startTransform(point);
+    if (transformMode.value === 'warp') startWarp(point);
+    else startTransform(point);
     if (!gesture) return;
   } else {
     if (!inDocument(point)) {
@@ -2179,10 +2584,10 @@ function pointerStart(event) {
       return;
     }
     if (currentTool === 'picker') {
-      const pixel = surface.getContext('2d').getImageData(Math.floor(point.x), Math.floor(point.y), 1, 1).data;
-      if (pixel[3]) color.value = '#' + [...pixel.slice(0, 3)].map(value => value.toString(16).padStart(2, '0')).join('');
+      const sampled = sampleColor(surface, point);
+      if (sampled) color.value = sampled;
       toolOptions();
-      status(pixel[3] ? 'Цвет выбран' : 'Прозрачный пиксель');
+      status(sampled ? 'Цвет выбран' : 'Прозрачный пиксель');
       return;
     }
     if (tools[currentTool].sampled || currentTool === 'spot') {
@@ -2223,7 +2628,15 @@ function pointerStart(event) {
       }
       if (!requireEditable(target)) return;
       if (currentTool === 'fill') {
-        editPixels(copy => flood(copy.surface, point, color.value, selection, copy), 'Область залита');
+        const layer = currentLayer();
+        if (canEditLinearPixels(state(), layer)) {
+          const fill = color.value;
+          const clip = selection;
+          void editPrecisePixels(state(), layer,
+            raster => floodLinearPixels(raster, layer, point, fill, clip), 'Область залита');
+        } else {
+          editPixels(copy => flood(copy.surface, point, color.value, selection, copy), 'Область залита');
+        }
         return;
       }
       if (currentTool === 'brush' || currentTool === 'eraser' || tools[currentTool].tonal) {
@@ -2282,6 +2695,8 @@ function pointerMove(event) {
     }
     history.state = moveLayers(previous, layers, dx, dy);
     drawSurface();
+  } else if (gesture?.type === 'warp') {
+    moveWarp(point);
   } else if (gesture?.type === 'transform') {
     const { layer, frame, handle, start, previous } = gesture;
     const changes = handleTransform(layer, frame, handle, start, point, event.shiftKey);
@@ -2308,13 +2723,14 @@ function pointerFinish(event, cancelled = false) {
   gesture = null;
   if (viewport.hasPointerCapture(event.pointerId)) viewport.releasePointerCapture(event.pointerId);
   if (cancelled && finished.previous) history.state = finished.previous;
+  if (cancelled && finished.type === 'warp') warpDraft = finished.previousDraft;
   if (!cancelled) {
     if (finished.type === 'guide') commitGuideDrag(finished);
-    if (finished.settings?.tonal && !finished.painted) {
+    if (finished.settings?.tonal && !finished.preciseLayer && !finished.painted) {
       history.state = finished.previous;
       status('В области мазка цвет не изменился');
     }
-    if (finished.automatic && !finished.painted) {
+    if (finished.automatic && !finished.preciseRetouch && !finished.painted) {
       history.state = finished.previous;
       status('Вокруг пятна не найден достаточно плотный образец');
     }
@@ -2322,7 +2738,21 @@ function pointerFinish(event, cancelled = false) {
       cropDraft = { start: finished.start, last: finished.last };
       status(pendingCropFrame() ? 'Кадр готов к применению' : 'Протяните рамку нужного размера');
     }
-    if (finished.previous && state() !== finished.previous) {
+    if (finished.preciseRetouch) {
+      history.state = finished.previous;
+      const { previous, offset, size, preciseRetouch, healingBrush, automatic } = finished;
+      const apply = healingBrush ? applyLinearHealing : applyLinearStamp;
+      const message = automatic ? 'Точечная ретушь' : healingBrush ? 'Восстанавливающая кисть' : 'Мазок штампа';
+      void editPrecisePixels(previous, preciseRetouch.layer, (raster, yieldFrame) =>
+        apply(raster, previous, preciseRetouch.layer, { ...preciseRetouch, offset, size }, yieldFrame), message);
+    } else if (finished.preciseLayer) {
+      history.state = finished.previous;
+      const { tonal, erase } = finished.settings;
+      const message = tonal === 'dodge' ? 'Осветление' : tonal === 'burn' ? 'Затемнение' :
+        erase ? 'Мазок ластика' : 'Мазок кисти';
+      void editPrecisePixels(finished.previous, finished.preciseLayer,
+        raster => applyLinearBrush(raster, finished), message);
+    } else if (finished.previous && state() !== finished.previous) {
       const next = state();
       history.state = finished.previous;
       const message = finished.settings?.tonal ? (finished.settings.tonal === 'dodge' ? 'Осветление' : 'Затемнение') :
@@ -2346,13 +2776,7 @@ function pointerFinish(event, cancelled = false) {
       } else if (dragged && finished.type === 'shape') {
         addFigure(box);
       } else if (dragged) {
-        editPixels(layer => {
-          const context = layer.surface.getContext('2d');
-          context.save();
-          useDocumentCoordinates(context, layer, selection);
-          drawRasterDrag(context, finished.start, finished.last);
-          context.restore();
-        }, currentTool === 'line' ? 'Линия нарисована' : 'Градиент нанесён');
+        applyRasterDrag(finished);
       }
     }
   }
@@ -2381,6 +2805,8 @@ function differsFromSaved(document, baseline) {
   return document.layers !== baseline.layers || document.groups !== baseline.groups || document.regions !== baseline.regions ||
     document.selections !== baseline.selections || document.compositions !== baseline.compositions ||
     document.animation !== baseline.animation || document.guides !== baseline.guides ||
+    document.contours !== baseline.contours || document.artboards !== baseline.artboards ||
+    document.linearRgb !== baseline.linearRgb ||
     document.width !== baseline.width || document.height !== baseline.height;
 }
 
@@ -2408,6 +2834,8 @@ function parkDocument() {
 }
 
 function activeDocument(session, message) {
+  previewCache.clear();
+  linearPreview.cache.clear();
   ({ history, saved, recoveredDocument, draftId, selection, view, viewFitted, maskTargetId, groupMaskTargetId, nestedTarget } = session);
   if (!canUseToolOnGroupMask(currentTool)) groupMaskTargetId = null;
   previewGroupMask = false;
@@ -2418,6 +2846,7 @@ function activeDocument(session, message) {
   cursorPoint = null;
   if (viewFitted) fit();
   refresh();
+  scheduleWorkspace();
   status(message);
 }
 
@@ -2435,6 +2864,69 @@ function openDocument(next, message, recovered = false, id, target) {
   documentIndex = documents.length;
   documents.push(session);
   activeDocument(session, message);
+}
+
+function canCorrectChannelLayer(layer) {
+  const source = layer.sourceRaster;
+  return source && !layer.locked && !layer.embedded &&
+    source.width === layer.surface.width && source.height === layer.surface.height;
+}
+
+async function applySourceChannels(layer, gains, sameLayer) {
+  if (busy || gesture || currentLayer() !== layer) return;
+  if (sameLayer ? !canCorrectChannelLayer(layer) : !roomForDocument()) return;
+  if (sameLayer && gains.every(gain => gain === 1)) return;
+  busy = true;
+  status('Обрабатываю исходные каналы…');
+  try {
+    if (sameLayer) {
+      const changes = await correctChannelLayer(layer, gains);
+      commit(withLayer(state(), layer.id, changes), 'Каналы TIFF скорректированы');
+    } else {
+      const next = await createChannelCopy(layer, gains);
+      openDocument(next, 'Коррекция каналов открыта в новом документе', true);
+      scheduleDraft();
+    }
+  } catch (error) {
+    status(error.message);
+  } finally {
+    busy = false;
+  }
+}
+
+async function openLinearMerge() {
+  if (busy || gesture || !roomForDocument()) return;
+  busy = true;
+  status('Вычисляю линейную композицию…');
+  try {
+    const next = await createLinearMerge(state(), selectedLayers());
+    openDocument(next, 'Линейная композиция Float32 открыта в новом документе', true);
+    scheduleDraft();
+  } catch (error) {
+    status(error.message);
+  } finally {
+    busy = false;
+  }
+}
+
+async function mergeSelectedLayers() {
+  const current = state();
+  const selected = selectedLayers();
+  if (!current.linearRgb) {
+    commit(mergeLayers(current, selected), 'Слои объединены');
+    return;
+  }
+  if (busy || gesture || planDocumentMerge(current, selected).reason) return;
+  busy = true;
+  status('Объединяю слои Float32…');
+  try {
+    const next = await mergeLinearLayers(current, selected, linearPreview.yieldFrame);
+    if (current === state() && next !== current) commit(next, 'Слои объединены в Float32');
+  } catch (error) {
+    status(error.message);
+  } finally {
+    busy = false;
+  }
 }
 
 function switchDocument(index) {
@@ -2458,6 +2950,7 @@ function closeDocument(index) {
   } else {
     if (index < documentIndex) documentIndex--;
     renderDocumentTabs();
+    scheduleWorkspace();
   }
 }
 
@@ -2491,6 +2984,7 @@ function renderDocumentTabs() {
 function scheduleDraft() {
   clearTimeout(draftTimer);
   draftTimer = hasUnsavedChanges() ? setTimeout(flushDraft, 1800) : 0;
+  scheduleWorkspace();
 }
 
 function flushDraft() {
@@ -2508,22 +3002,144 @@ function flushDraft() {
   });
 }
 
+function scheduleWorkspace() {
+  workspaceRevision++;
+  clearTimeout(workspaceTimer);
+  workspaceTimer = setTimeout(flushWorkspace, 1800);
+}
+
+function flushWorkspace() {
+  if (!workspaceTimer) return workspaceWrite;
+  clearTimeout(workspaceTimer);
+  workspaceTimer = 0;
+  if (gesture) {
+    workspaceTimer = setTimeout(flushWorkspace, 1800);
+    return workspaceWrite;
+  }
+  const revision = workspaceRevision;
+  const tabs = documents.map((entry, index) => index === documentIndex ?
+    { id: draftId, state: state(), dirty: hasUnsavedChanges() } :
+    { id: entry.draftId, state: entry.history.state, dirty: sessionDirty(entry) });
+  const workspace = { version: 1, owner: startupDraftId, active: draftId, updated: Date.now(),
+    tabs: tabs.map(({ id, dirty }) => ({ id, dirty })) };
+  workspaceWrite = workspaceWrite.then(async () => {
+    const serialize = list => list.map(tab => ({ id: tab.id, blob: projectBlob(tab.state) }));
+    const changed = tabs.filter(tab => storedTabStates.get(tab.id) !== tab.state);
+    const written = await storeWorkspace(workspace, serialize(changed), changed.length !== tabs.length);
+    if (!written) await storeWorkspace(workspace, serialize(tabs));
+    storedTabStates = new Map(tabs.map(tab => [tab.id, tab.state]));
+  }).catch(() => {
+    if (workspaceRevision === revision) status('Сеанс не записан. Сохраните важные документы вручную.');
+  });
+  return workspaceWrite;
+}
+
+const restoreWorkspaceButton = get('restore-workspace');
+
+function restorableWorkspace(workspace) {
+  return workspace?.version === 1 && Array.isArray(workspace.tabs) && workspace.tabs.length > 0 &&
+    workspace.tabs.length <= maxDocuments && workspace.tabs.every(tab => typeof tab?.id === 'string') &&
+    new Set(workspace.tabs.map(tab => tab.id)).size === workspace.tabs.length &&
+    workspace.tabs.some(tab => tab.id === workspace.active);
+}
+
+function openTabIds() {
+  return new Set(documents.map((entry, index) => index === documentIndex ? draftId : entry.draftId));
+}
+
+async function runWorkspaceMacro(macro, all) {
+  if (busy || gesture) return 0;
+  const activeIndex = documentIndex;
+  const activeHistory = history;
+  const targets = all ? documents.map((entry, index) => index === activeIndex ? history : entry.history) : [history];
+  const snapshots = targets.map(history => ({ history, state: history.state }));
+  const updates = [];
+  busy = true;
+  try {
+    for (const target of snapshots) {
+      const next = await applyMacro(target.state, macro, linearPreview.yieldFrame);
+      if (next !== target.state) updates.push({ ...target, next });
+    }
+    if (documentIndex !== activeIndex || history !== activeHistory ||
+        snapshots.some(target => target.history.state !== target.state)) {
+      throw new Error('Один из документов изменился. Запустите макрос заново.');
+    }
+    if (!updates.length) return 0;
+    const label = 'Выполнен макрос';
+    for (const target of updates) {
+      if (target.history !== activeHistory) target.history.commit(target.next, target.state, label);
+    }
+    const active = updates.find(target => target.history === activeHistory);
+    if (active) commit(active.next, label);
+    else {
+      renderDocumentTabs();
+      scheduleWorkspace();
+    }
+    return updates.length;
+  } finally {
+    busy = false;
+  }
+}
+
+restoreWorkspaceButton.addEventListener('click', async () => {
+  if (busy || gesture) return;
+  const dialog = get('draft-dialog');
+  const message = get('draft-message');
+  busy = true;
+  restoreWorkspaceButton.disabled = true;
+  try {
+    const workspace = await readWorkspace();
+    if (!restorableWorkspace(workspace)) throw new Error('Не удалось прочитать сохранённый сеанс.');
+    const opened = openTabIds();
+    const missing = workspace.tabs.filter(tab => !opened.has(tab.id));
+    if (!missing.length) throw new Error('Вкладки этого сеанса уже открыты.');
+    const replaceStartup = documents.length === 1 && draftId === startupDraftId && !hasUnsavedChanges();
+    if (missing.length + (replaceStartup ? 0 : documents.length) > maxDocuments) {
+      throw new Error('Для восстановления сеанса освободите место в списке вкладок.');
+    }
+    const restored = [];
+    for (const tab of missing) {
+      if (!(tab.blob instanceof Blob)) throw new Error('В сеансе отсутствуют данные одной из вкладок.');
+      const next = await loadDocument(new File([tab.blob], 'workspace.plan'));
+      restored.push(createSession(next, Boolean(tab.dirty), tab.id));
+    }
+    if (!dialog.open) return;
+    if (replaceStartup) documents.splice(0, 1);
+    else parkDocument();
+    documents.push(...restored);
+    documentIndex = documents.findIndex(item => item.draftId === workspace.active);
+    dialog.close();
+    activeDocument(documents[documentIndex], 'Сеанс восстановлен');
+  } catch (error) {
+    if (dialog.open) message.textContent = error.message || 'Не удалось восстановить сеанс.';
+  } finally {
+    restoreWorkspaceButton.disabled = false;
+    busy = false;
+  }
+});
+
 async function showDrafts() {
   const pending = flushDraft();
   const dialog = get('draft-dialog');
   const list = get('draft-list');
   const message = get('draft-message');
   list.replaceChildren();
+  restoreWorkspaceButton.hidden = true;
   message.textContent = 'Загружаю черновики…';
   dialog.showModal();
   try {
     await pending;
-    const drafts = await readDrafts();
+    const [drafts, workspace] = await Promise.all([readDrafts(), readWorkspaceInfo()]);
+    const opened = openTabIds();
+    restoreWorkspaceButton.hidden = !restorableWorkspace(workspace) || workspace.tabs.every(tab => opened.has(tab.id));
+    if (!restoreWorkspaceButton.hidden) restoreWorkspaceButton.textContent =
+      `Восстановить сеанс · вкладок: ${workspace.tabs.length}`;
     message.textContent = drafts.length ? 'Выберите версию для восстановления.' : 'Черновиков пока нет.';
     const timeFormat = new Intl.DateTimeFormat('ru-RU', { dateStyle: 'short', timeStyle: 'short' });
     for (const { id, name, width, height, updated, blob } of drafts) {
       const button = document.createElement('button');
       button.type = 'button';
+      button.disabled = opened.has(id);
       button.textContent = `${name} · ${width} × ${height} · ${timeFormat.format(updated)}`;
       button.addEventListener('click', async () => {
         if (busy || !roomForDocument()) return;
@@ -2547,16 +3163,20 @@ async function showDrafts() {
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'hidden' && !gesture) flushDraft();
+  if (document.visibilityState === 'hidden' && !gesture) {
+    flushDraft();
+    void flushWorkspace();
+  }
 });
 
 function chooseFile(mode) {
   if (busy || gesture) return;
-  if (mode === 'open' && !roomForDocument()) return;
+  if (['open', 'develop'].includes(mode) && !roomForDocument()) return;
   fileMode = mode;
   replacementId = ['replace', 'refresh', 'replace-project'].includes(mode) ? state().activeId : null;
-  fileInput.accept = ['embed-project', 'replace-project'].includes(mode) ? '.plan' :
-    'image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,.tif,.tiff' + (mode === 'open' ? ',.plan,.psd,.psb,.apng,image/apng,.zip' : '');
+  fileInput.accept = mode === 'develop' ? '.dng' : ['embed-project', 'replace-project'].includes(mode) ? '.plan' :
+    'image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,.tif,.tiff,.dng' +
+    (mode === 'open' ? ',.plan,.psd,.psb,.apng,image/apng,.zip' : '');
   fileInput.click();
 }
 
@@ -2675,14 +3295,14 @@ async function refreshLinked() {
 
 async function readFile(file, mode, options = {}) {
   if (!file || busy || gesture) return;
-  if (mode === 'open' && !roomForDocument()) return;
+  if (['open', 'develop'].includes(mode) && !roomForDocument()) return;
   busy = true;
   status('Открываю файл…');
   try {
     if (mode === 'embed-project' || mode === 'replace-project') {
       await attachProject(file, mode);
-    } else if (mode === 'open') {
-      const next = await loadDocument(file);
+    } else if (mode === 'open' || mode === 'develop') {
+      const next = mode === 'develop' ? await developRawDocument(file) : await loadDocument(file);
       openDocument(next, next.importNotice ?? 'Документ открыт');
     } else {
       const layer = await loadImageLayer(file);
@@ -2695,9 +3315,11 @@ async function readFile(file, mode, options = {}) {
           throw new Error('Выберите исходный файл или воспользуйтесь командой «Заменить источник».');
         }
         const linkId = previousId ? (mode === 'refresh' ? previousId : crypto.randomUUID()) : null;
-        const next = replaceImageSource(state(), existing.id, layer.surface, linkId ? { name, linkId } : { name });
+        const embedded = linkId ? { name, linkId } : { name };
+        const next = replaceImageSource(state(), existing.id, layer.surface, embedded, layer);
         if (linkId && options.handle) await rememberLinkedImage(linkId, options.handle).catch(() => {});
-        commit(next, mode === 'refresh' ? 'Связанные слои обновлены' : 'Источник заменён');
+        const label = mode === 'refresh' ? 'Связанные слои обновлены' : 'Источник заменён';
+        commit(next, label + (layer.colorNotice ?? ''));
         return;
       }
       const { width, height } = state();
@@ -2713,7 +3335,7 @@ async function readFile(file, mode, options = {}) {
         if (options.handle) await rememberLinkedImage(linkId, options.handle).catch(() => {});
       }
       const label = { embed: 'Изображение встроено', linked: 'Изображение связано с файлом' }[mode] ?? 'Изображение добавлено слоем';
-      commit(insertLayer(state(), layer), label);
+      commit(insertLayer(state(), layer), label + (layer.colorNotice ?? ''));
     }
   } catch (error) {
     status(error instanceof DOMException ? 'Не удалось открыть изображение' : error.message);
@@ -2921,9 +3543,10 @@ get('resize-form').addEventListener('submit', event => {
   const layers = state().layers.map(layer => ({ ...layer, x: layer.x + dx, y: layer.y + dy }));
   const groups = shiftGroupMasks(state().groups, dx, dy);
   const compositions = shiftCompositions(state(), dx, dy);
-  if (!compositions || [...layers, ...groups.flatMap(group => group.mask ? [group.mask] : [])]
+  const artboards = moveArtboards(state().artboards, dx, dy);
+  if (!compositions || [...layers, ...artboards, ...groups.flatMap(group => group.mask ? [group.mask] : [])]
     .some(item => Math.abs(item.x) > MAX_LAYER_OFFSET || Math.abs(item.y) > MAX_LAYER_OFFSET)) {
-    status('Координаты слоя, маски или варианта монтажа выходят за допустимые пределы');
+    status('Новые координаты выходят за допустимые пределы');
     return;
   }
   selection = null;
@@ -2932,7 +3555,8 @@ get('resize-form').addEventListener('submit', event => {
   const regions = shiftRegions(state().regions, dx, dy, width, height);
   const selections = shiftSelectionMasks(state().selections, dx, dy, width, height);
   const guides = moveGuides(state().guides, dx, dy, width, height);
-  commit({ ...state(), width, height, layers, groups, regions, selections, compositions, guides }, 'Размер холста изменён');
+  commit({ ...state(), width, height, layers, groups, regions, artboards, selections, compositions, guides },
+    'Размер холста изменён');
   fit();
 });
 
@@ -2949,14 +3573,48 @@ get('new-form').addEventListener('submit', event => {
 });
 
 const exportForm = get('export-form');
-const showTimeline = createTimeline(get('timeline-dialog'), {
+const timelineDialog = get('timeline-dialog');
+let pendingFrame;
+let paintingFrame = false;
+
+function frameRenderError(error) {
+  status('Не удалось показать кадр. ' + error.message);
+}
+
+async function paintPendingFrames() {
+  paintingFrame = true;
+  try {
+    while (pendingFrame) {
+      const { frame, render, revision } = pendingFrame;
+      pendingFrame = null;
+      const isCurrent = () => timelineDialog.open && revision === linearRevision;
+      if (!isCurrent()) continue;
+      try {
+        await render(frame, surface, isCurrent);
+      } catch (error) {
+        if (isCurrent()) frameRenderError(error);
+      }
+    }
+  } finally {
+    paintingFrame = false;
+  }
+}
+
+const showTimeline = createTimeline(timelineDialog, {
   getState: state,
-  paint: (frame, render) => {
-    if (frame) render(frame, surface);
-    else drawSurface();
+  createRenderer: next => createAnimationRenderer(next,
+    (scene, target) => previewCache.render(scene, target), linearPreview),
+  onRenderError: frameRenderError,
+  paint: (frame, render, playback = false) => {
+    cancelAnimationFrame(linearFrame);
+    if (!playback) linearRevision++;
+    pendingFrame = frame ? { frame, render, revision: linearRevision } : null;
+    if (!frame) drawSurface();
+    else if (!paintingFrame) void paintPendingFrames();
     drawOverlay();
   },
   restore: () => {
+    pendingFrame = null;
     drawSurface();
     drawOverlay();
   },
@@ -3017,7 +3675,7 @@ function renderCompositionPreview() {
   compositionDialog.toggleAttribute('data-preview', Boolean(entry));
   compositionPreviewFrame = requestAnimationFrame(() => {
     if (!compositionDialog.open) return;
-    if (entry) composite(applyComposition(state(), entry), surface);
+    if (entry) renderPreview(applyComposition(state(), entry));
     else drawSurface();
     drawOverlay();
   });
@@ -3100,7 +3758,8 @@ savedSelectionForm.addEventListener('submit', event => {
     return;
   }
   const { x, y } = selection;
-  const entry = { id: previous?.id ?? crypto.randomUUID(), name, x, y, mask: selectionMask(selection) };
+  const entry = { id: previous?.id ?? crypto.randomUUID(), name, x, y, mask: selectionMask(selection),
+    ...(selection.mask ? { soft: true } : {}) };
   const selections = previous ? current.selections.map(item => item.id === previous.id ? entry : item) : [...current.selections, entry];
   savedSelectionDialog.close();
   commit({ ...current, selections }, 'Выделение сохранено в проекте');
@@ -3139,6 +3798,8 @@ function showRegions() {
   const choices = state().regions.map(region => new Option(region.name, region.id));
   regionField('region').replaceChildren(new Option('Новая область', ''), ...choices);
   if (state().regions.length >= MAX_REGIONS) regionField('region').value = state().regions[0].id;
+  regionField('format').value = 'png';
+  regionField('format').querySelector('[value="tiff-linear"]').disabled = !state().linearRgb;
   syncRegion();
   regionDialog.showModal();
 }
@@ -3163,13 +3824,16 @@ function exportOptions() {
   const format = exportForm.elements.namedItem('format').value;
   const photoshop = /^ps[db]/.test(format);
   const scaleInput = exportForm.elements.namedItem('scale');
-  const scale = photoshop ? 100 : Number(scaleInput.value) || 100;
+  const fixedScale = photoshop || [
+    'tiff-source', 'tiff-channels', 'tiff-working', 'tiff-linear', 'tiff-srgb16', 'tiff-selection', 'zip-linear-regions',
+  ].includes(format);
+  const scale = fixedScale ? 100 : Number(scaleInput.value) || 100;
   const range = frameExportFormats.includes(format) ? {
     first: exportForm.elements.namedItem('first-frame').valueAsNumber,
     last: exportForm.elements.namedItem('last-frame').valueAsNumber,
   } : undefined;
   return {
-    format, photoshop, scale, range, quality: Number(exportForm.elements.namedItem('quality').value),
+    format, photoshop, fixedScale, scale, range, quality: Number(exportForm.elements.namedItem('quality').value),
     columns: exportForm.elements.namedItem('columns').valueAsNumber,
     gap: exportForm.elements.namedItem('gap').valueAsNumber,
     manifest: exportForm.elements.namedItem('manifest').checked,
@@ -3179,13 +3843,28 @@ function exportOptions() {
 function syncExportDialog() {
   const formatSelect = exportForm.elements.namedItem('format');
   const areas = state().regions;
+  const linearAreas = areas.length + state().artboards.length;
   const variants = state().compositions;
   const frames = state().animation?.frames ?? [];
+  const layer = currentLayer();
+  const originalTiff = layer.sourceRaster;
+  const workingTiff = workingRaster(layer);
+  const sourceOption = formatSelect.querySelector('[value="tiff-source"]');
+  sourceOption.disabled = !originalTiff;
+  const sourceModel = originalTiff?.model === 'cmyk' ? ' CMYK' : '';
+  sourceOption.textContent = originalTiff ?
+    `TIFF · исходник${sourceModel} ${originalTiff.depth} бит` : 'TIFF · исходник';
+  formatSelect.querySelector('[value="tiff-channels"]').disabled = !layer.channelCorrections?.length;
+  formatSelect.querySelector('[value="tiff-working"]').disabled = !workingTiff;
+  formatSelect.querySelector('[value="tiff-linear"]').disabled = !state().linearRgb;
+  formatSelect.querySelector('[value="tiff-srgb16"]').disabled = !state().linearRgb;
+  formatSelect.querySelector('[value="tiff-selection"]').disabled = !state().linearRgb || !selection;
   formatSelect.querySelector('[value="zip-regions"]').disabled = !areas.length;
+  formatSelect.querySelector('[value="zip-linear-regions"]').disabled = !state().linearRgb || !linearAreas;
   formatSelect.querySelector('[value="zip-compositions"]').disabled = !variants.length;
   for (const option of frameExportFormats) formatSelect.querySelector(`[value="${option}"]`).disabled = !frames.length;
   if (formatSelect.selectedOptions[0]?.disabled) formatSelect.value = 'png';
-  const { format, photoshop, scale, quality, range } = exportOptions();
+  const { format, photoshop, fixedScale, scale, quality, range } = exportOptions();
   const firstFrame = exportForm.elements.namedItem('first-frame');
   const lastFrame = exportForm.elements.namedItem('last-frame');
   get('export-frame-range').hidden = !range;
@@ -3196,7 +3875,9 @@ function syncExportDialog() {
   const maxPlays = format === 'animated-webp' ? 65535 : format === 'gif' ? 65536 : Infinity;
   formatSelect.setCustomValidity(state().animation?.plays > maxPlays ?
     'Для этого формата выберите до ' + maxPlays + ' проигрываний.' : '');
-  const { width, height } = exportDimensions(state(), scale);
+  const layerTiff = format === 'tiff-working' ? workingTiff :
+    ['tiff-source', 'tiff-channels'].includes(format) ? originalTiff : null;
+  const { width, height } = layerTiff ?? (format === 'tiff-selection' ? selection : exportDimensions(state(), scale));
   const qualityField = get('export-quality-control');
   const scaleInput = exportForm.elements.namedItem('scale');
   const columnsInput = exportForm.elements.namedItem('columns');
@@ -3210,18 +3891,31 @@ function syncExportDialog() {
     columnsInput.value = suggestFrameColumns(width, height, frameCount);
   }
   const layout = sheet ? frameSheetLayout(width, height, frameCount, columnsInput.valueAsNumber, gapInput.valueAsNumber) : null;
-  scaleInput.disabled = photoshop;
+  scaleInput.disabled = fixedScale;
   const oversized = format === 'zip-regions' ? areas.some(area => {
     const size = exportDimensions(area, scale);
     return !validSize(size.width, size.height);
   }) : layout ? !validSize(layout.width, layout.height) : !validSize(width, height);
-  scaleInput.setCustomValidity(!photoshop && oversized ? 'Допустимый размер — до 4096 px по стороне.' : '');
-  get('export-scale-control').hidden = photoshop;
+  scaleInput.setCustomValidity(!fixedScale && oversized ? 'Допустимый размер — до 4096 px по стороне.' : '');
+  get('export-scale-control').hidden = fixedScale;
   qualityField.hidden = !['jpeg', 'webp', 'animated-webp'].includes(format);
   qualityField.firstChild.textContent = `Качество, ${quality}% `;
   const note = get('export-note');
-  const description = format === 'zip-documents' ? 'Каждый открытый документ будет сохранён отдельным PNG.' :
+  const description = format === 'tiff-linear' ?
+    'Сохраняется композиция холста в линейном RGB Float32 с профилем ICC.' :
+    format === 'tiff-srgb16' ?
+    'Композиция преобразуется в 16-битный sRGB. Значения за пределами SDR ограничиваются.' :
+    format === 'tiff-selection' ?
+    'Сохраняется выделенная часть композиции Float32. Граница выделения определяет прозрачность.' :
+    format === 'tiff-channels' ?
+    'Сохраняется результат поканальной коррекции TIFF в исходной глубине.' :
+    format === 'tiff-working' ?
+    'Сохраняются рабочие пиксели слоя с линейным ICC. Маски, эффекты и трансформация остаются в проекте.' :
+    format === 'tiff-source' ? 'Сохраняются каналы исходного слоя до правок и трансформаций.' :
+    format === 'zip-documents' ? 'Каждый открытый документ будет сохранён отдельным PNG.' :
     format === 'zip-regions' ? 'Каждая именованная область видимого изображения будет сохранена отдельным PNG.' :
+    format === 'zip-linear-regions' ?
+    'Каждая сохранённая и монтажная область будет записана в отдельный TIFF Float32.' :
     format === 'zip-compositions' ? 'Каждый вариант монтажа будет сохранён отдельным PNG на весь холст.' :
     format === 'apng' ? 'APNG сохраняет прозрачность и длительность выбранных кадров.' :
     format === 'animated-webp' ? 'WebP сохраняет прозрачность и использует выбранное качество сжатия.' :
@@ -3233,6 +3927,7 @@ function syncExportDialog() {
   note.textContent = description;
   note.hidden = !description;
   get('export-dimensions').textContent = format === 'zip-regions' ? `${areas.length} PNG` :
+    format === 'zip-linear-regions' ? `${linearAreas} TIFF` :
     format === 'zip-compositions' ? `${variants.length} PNG` :
     sheet ? (layout ? `${layout.width} × ${layout.height} px · Кадров ${frameCount}` : '') :
     range ? (frameCount ? `Кадров ${frameCount} · ${width} × ${height} px` : '') :
@@ -3249,7 +3944,7 @@ exportForm.addEventListener('submit', async event => {
   try {
     const result = format.startsWith('zip-') ?
       await exportBatch(state(), documents.map((item, index) => index === documentIndex ? state() : item.history.state), format, scale, { range }) :
-      await exportImage(state(), format, { scale, quality, columns, gap, manifest, range });
+      await exportImage(state(), format, { scale, quality, columns, gap, manifest, range, selection });
     status(result ? 'Экспорт готов' : 'Экспорт отменён');
   } catch (error) {
     status(error.message);
@@ -3266,6 +3961,7 @@ async function save() {
       saved = snapshot;
       recoveredDocument = false;
       renderDocumentTabs();
+      scheduleWorkspace();
       status('Проект .plan сохранён');
     } else {
       status('Сохранение отменено');
@@ -3278,18 +3974,19 @@ async function save() {
 }
 
 async function copyPixels(merged) {
-  const image = clipboardImage(state(), selection, merged);
-  internalClipboard = image;
+  const document = state();
+  const copy = { ...prepareClipboardCopy(document, selection, merged, linearPreview.yieldFrame), token: null };
+  const { image } = copy;
+  internalClipboard = copy;
   try {
-    if (!navigator.clipboard?.write || !window.ClipboardItem) throw new Error();
-    await navigator.clipboard.write([new ClipboardItem({ 'image/png': image })]);
-    status('Изображение скопировано в буфер Windows');
+    copy.token = await writeClipboardPng(image, document.linearRgb ? crypto.randomUUID?.() : null);
+    if (internalClipboard === copy) status('Изображение скопировано в буфер Windows');
   } catch {
     try {
       await image;
-      status('Изображение скопировано во внутренний буфер План PS');
+      if (internalClipboard === copy) status('Изображение скопировано во внутренний буфер План PS');
     } catch (error) {
-      if (internalClipboard === image) internalClipboard = null;
+      if (internalClipboard === copy) internalClipboard = null;
       status(error.message);
     }
   }
@@ -3299,13 +3996,33 @@ function pasteBlob(blob) {
   return readFile(new File([blob], 'Вставка.png', { type: blob.type }), 'import');
 }
 
-async function pastePixels() {
+async function pasteInternalCopy(copy, destination) {
+  try {
+    const raster = await copy.raster;
+    if (history !== destination || busy || gesture) return;
+    if (raster) {
+      commit(insertClipboardRaster(state(), raster), 'Вставлен слой Float32');
+      return;
+    }
+    const blob = await copy.image;
+    if (history === destination) await pasteBlob(blob);
+  } catch (error) {
+    if (history === destination) status(error.message);
+  }
+}
+
+async function pastePixels(eventImage = null) {
   const destination = history;
-  if (navigator.clipboard?.read) {
+  const copy = internalClipboard;
+  if (navigator.clipboard?.read && (!eventImage || (eventImage.type === 'image/png' && copy?.token))) {
     try {
       const items = await navigator.clipboard.read();
       const image = items.find(item => item.types.includes('image/png'));
-      if (image) {
+      if (image && await matchesClipboardToken(image, copy?.token)) {
+        await pasteInternalCopy(copy, destination);
+        return;
+      }
+      if (image && !eventImage) {
         const blob = await image.getType('image/png');
         if (history === destination) await pasteBlob(blob);
         return;
@@ -3315,16 +4032,15 @@ async function pastePixels() {
     }
   }
   if (history !== destination) return;
-  if (!internalClipboard) {
+  if (eventImage) {
+    await readFile(eventImage, 'import');
+    return;
+  }
+  if (!copy) {
     status('В буфере обмена нет изображения');
     return;
   }
-  try {
-    const blob = await internalClipboard;
-    if (history === destination) await pasteBlob(blob);
-  } catch (error) {
-    status(error.message);
-  }
+  await pasteInternalCopy(copy, destination);
 }
 
 document.addEventListener('paste', event => {
@@ -3332,10 +4048,10 @@ document.addEventListener('paste', event => {
   const image = Array.from(event.clipboardData?.files ?? []).find(file => file.type.startsWith('image/') && file.type !== 'image/svg+xml');
   if (image) {
     event.preventDefault();
-    void readFile(image, 'import');
+    void pastePixels(image);
   } else if (internalClipboard) {
     event.preventDefault();
-    void internalClipboard.then(pasteBlob).catch(error => status(error.message));
+    void pasteInternalCopy(internalClipboard, history);
   }
 });
 
@@ -3377,6 +4093,7 @@ const actions = {
     commit({ ...state(), selections: state().selections.filter(item => item.id !== entry.id) }, 'Сохранённое выделение удалено');
   },
   regions: showRegions,
+  artboards: editArtboards,
   'region-selection': () => { if (selection) setRegionRectangle(selection); },
   'region-export': async () => {
     const region = readRegion(crypto.randomUUID());
@@ -3387,8 +4104,8 @@ const actions = {
     busy = true;
     showRegionError('');
     try {
-      const saved = await exportRegion(state(), region);
-      const message = saved ? 'PNG области готов' : 'Экспорт отменён';
+      const saved = await exportRegion(state(), region, regionField('format').value);
+      const message = saved ? 'Файл области готов' : 'Экспорт отменён';
       showRegionError(message);
       status(message);
     } catch (error) {
@@ -3412,12 +4129,14 @@ const actions = {
     regionDialog.close();
     commit({ ...state(), regions: state().regions.filter(region => region.id !== id) }, 'Область экспорта удалена');
   },
+  'warp-apply': applyWarp,
+  'warp-cancel': resetWarp,
   'selection-invert': invertSelection,
   'selection-resize': () => get('selection-resize-dialog').showModal(),
   print: () => previewPrint(state()),
   'vector-mask': () => {
     const layer = currentLayer();
-    if (!layer.locked) editVectorMask(layer);
+    if (!layer.locked) editVectorMask(layer, state().contours);
   },
   'toggle-clipping': () => {
     const layer = currentLayer();
@@ -3427,7 +4146,11 @@ const actions = {
     commit(withLayer(state(), layer.id, { clipped }), clipped ? 'Обтравочная маска включена' : 'Обтравочная маска выключена');
   },
   'layer-filters': showLayerFilters,
+  'source-channels': () => editSourceChannels(currentLayer(), canCorrectChannelLayer(currentLayer())),
   'layer-style': showLayerStyle,
+  macros: macroEditor.open,
+  'soft-proof': () => previewProof(state()),
+  'develop-raw': () => chooseFile('develop'),
   'embed-image': () => chooseFile('embed'),
   'embed-project': () => chooseFile('embed-project'),
   'open-nested': () => void openNestedProject(),
@@ -3465,7 +4188,12 @@ const actions = {
   'crop-apply': applyCropFrame,
   'distribute-x': () => distribute('x'),
   'distribute-y': () => distribute('y'),
-  'merge-layers': () => commit(mergeLayers(state(), selectedLayers()), 'Слои объединены'),
+  'merge-layers': mergeSelectedLayers,
+  'linear-merge': openLinearMerge,
+  'linear-rgb': () => {
+    const linearRgb = !state().linearRgb;
+    commit({ ...state(), linearRgb }, linearRgb ? 'Линейное сведение включено' : 'Совместимое сведение включено');
+  },
   'align-layers': () => commit(alignLayers(state(), movableLayers(), get('align-mode').value), 'Слои выровнены'),
   'selection-mask': () => get('selection-mask-dialog').showModal(),
   drafts: showDrafts,
@@ -3518,6 +4246,13 @@ const actions = {
   down: () => reorder(-1),
   crop,
   clear: clearSelection,
+  'fill-surroundings': fillSelectedFromSurroundings,
+  'fill-generator': () => {
+    if (selection) {
+      showFillGenerator({ state: state(), selection, documentId: draftId,
+        canReplace: !action('fill-surroundings').disabled });
+    }
+  },
   'apply-adjust': () => applyEffect('tone'),
   grayscale: () => applyEffect('grayscale'),
   invert: () => applyEffect('invert'),
@@ -3607,7 +4342,9 @@ document.addEventListener('keydown', event => {
     return;
   }
   if (gesture) {
-    if (event.code === 'Escape' && (['transform', 'move', 'guide'].includes(gesture.type) || gesture.target === 'group-mask')) {
+    const cancellable = ['transform', 'warp', 'move', 'guide'].includes(gesture.type) || gesture.preciseRetouch ||
+      gesture.target === 'group-mask';
+    if (event.code === 'Escape' && cancellable) {
       pointerFinish({ pointerId: gesture.pointerId }, true);
     }
     return;
@@ -3624,6 +4361,11 @@ document.addEventListener('keydown', event => {
     event.preventDefault();
     spaceHeld = true;
     toolOptions();
+  } else if (currentTool === 'transform' && transformMode.value === 'warp' &&
+      (event.code === 'Escape' || (event.code === 'Enter' && event.target === viewport))) {
+    event.preventDefault();
+    if (event.code === 'Escape') resetWarp();
+    else applyWarp();
   } else if (event.code === 'Escape' && groupMaskTargetId !== null && !selection) {
     finishGroupMask();
   } else if (event.code === 'Escape') {

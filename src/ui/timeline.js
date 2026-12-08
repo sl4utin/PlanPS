@@ -1,5 +1,5 @@
 import {
-  animationFrameName, createFrameRenderer, createFrameTransition, DEFAULT_FRAME_DELAY, frameAtTime, frameEndTimes,
+  animationFrameName, createFrameTransition, DEFAULT_FRAME_DELAY, frameAtTime, frameEndTimes,
   MAX_FRAME_DELAY, MAX_FRAMES, MIN_FRAME_DELAY, retimeFrameDelays, validFrameDelay,
 } from '../engine/animation.js';
 import { captureComposition, MAX_COMPOSITIONS } from '../engine/compositions.js';
@@ -15,7 +15,7 @@ function formatTime(time) {
   return Math.floor(seconds / 60) + ':' + withinMinute + '.' + milliseconds;
 }
 
-export function createTimeline(dialog, { getState, paint, restore, save }) {
+export function createTimeline(dialog, { getState, paint, createRenderer, onRenderError, restore, save }) {
   const form = dialog.querySelector('form');
   const field = name => form.elements.namedItem(name);
   const button = name => form.querySelector('[data-timeline="' + name + '"]');
@@ -59,7 +59,8 @@ export function createTimeline(dialog, { getState, paint, restore, save }) {
   const selectionEnd = () => Math.max(-1, ...chosen);
   const selectionOrder = () => [...chosen].sort((a, b) => a - b);
   const strip = createFrameStrip(dialog.querySelector('#timeline-frames'), {
-    render: frame => render(frame),
+    render: (frame, isCurrent) => render(frame, undefined, isCurrent),
+    onRenderError,
     onSelect: selectFrame,
     onSelectAll: index => {
       stop();
@@ -116,7 +117,7 @@ export function createTimeline(dialog, { getState, paint, restore, save }) {
     names = new Map(draft.compositions.map(item => [item.id, item.name]));
     source.replaceChildren(...draft.compositions.map(({ name, id }) => new Option(name, id)));
     if (preferred) source.value = preferred;
-    render = createFrameRenderer(draft);
+    render = createRenderer(draft);
   }
 
   function lockImport(loading) {
@@ -146,7 +147,7 @@ export function createTimeline(dialog, { getState, paint, restore, save }) {
     if (index === playhead) return;
     playhead = index;
     strip.playhead(index);
-    paint(frames[index], render);
+    paint(frames[index], render, playing);
   }
 
   function restoreSelectedTime() {
@@ -508,7 +509,7 @@ export function createTimeline(dialog, { getState, paint, restore, save }) {
     syncLoop();
     lockImport(false);
     showImportNote('');
-    renderList(0);
     dialog.showModal();
+    renderList(0);
   };
 }

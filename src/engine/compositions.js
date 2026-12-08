@@ -8,6 +8,9 @@ const layerFields = [
 ];
 
 const layerProperties = layer => Object.fromEntries(layerFields.map(key => [key, layer[key]]));
+const sameLayerSettings = (layer, settings, rendering) => layerFields.every(key =>
+  rendering && key === 'scaleY' ? (layer.scaleY ?? layer.scale) === (settings.scaleY ?? settings.scale) :
+    layer[key] === settings[key]);
 const validOffset = value => Number.isInteger(value) && Math.abs(value) <= MAX_LAYER_OFFSET;
 const validScale = value => Number.isFinite(value) && value >= .1 && value <= 4;
 
@@ -24,17 +27,28 @@ export function withHiddenLayers(compositions, layers) {
   return compositions.map(composition => ({ ...composition, layers: [...composition.layers, ...entries] }));
 }
 
-export function applyComposition(state, composition) {
+function resolveComposition(state, composition, copies) {
   const savedLayers = new Map(composition.layers.map(item => [item.layerId, item]));
   const savedGroups = new Map(composition.groups.map(item => [item.groupId, item.visible]));
   const layers = state.layers.map(layer => {
     const settings = savedLayers.get(layer.id);
-    return settings && layerFields.some(key => layer[key] !== settings[key]) ?
-      { ...layer, ...layerProperties(settings) } : layer;
+    if (!settings || sameLayerSettings(layer, settings, Boolean(copies))) return layer;
+    const versions = copies?.layers.get(layer);
+    const previous = versions?.find(version => sameLayerSettings(version, settings, true));
+    if (previous) return previous;
+    const updated = { ...layer, ...layerProperties(settings) };
+    if (versions) versions.push(updated);
+    else copies?.layers.set(layer, [updated]);
+    return updated;
   });
   const groups = state.groups.map(group => {
     const visible = savedGroups.get(group.id) ?? group.visible;
-    return visible === group.visible ? group : { ...group, visible };
+    if (visible === group.visible) return group;
+    const previous = copies?.groups.get(group);
+    if (previous?.visible === visible) return previous;
+    const updated = { ...group, visible };
+    copies?.groups.set(group, updated);
+    return updated;
   });
   const changedLayers = layers.some((layer, index) => layer !== state.layers[index]);
   const changedGroups = groups.some((group, index) => group !== state.groups[index]);
@@ -42,9 +56,22 @@ export function applyComposition(state, composition) {
   return { ...state, layers: changedLayers ? layers : state.layers, groups: changedGroups ? groups : state.groups };
 }
 
+export function applyComposition(state, composition) {
+  return resolveComposition(state, composition);
+}
+
+export function createCompositionResolver(state) {
+  const copies = { layers: new WeakMap(), groups: new WeakMap() };
+  return composition => resolveComposition(state, composition, copies);
+}
+
 export function interpolateCompositions(state, from, to, amount) {
   const start = applyComposition(state, from);
   const end = applyComposition(state, to);
+  return interpolateCompositionScenes(state, start, end, amount);
+}
+
+export function interpolateCompositionScenes(state, start, end, amount) {
   if (amount <= 0 || start === end) return start;
   if (amount >= 1) return end;
   const hiddenStart = hiddenGroups(start.groups);

@@ -1,9 +1,12 @@
-import { decodeRasterFrames, normalizeFrameDelay, validFrameDelay } from './animation.js';
+import {
+  animationFilePart, decodeRasterFrames, normalizeFrameDelay, sharedImageKeys, validFrameDelay,
+} from './animation.js';
 import { MAX_LAYER_PIXELS, validSize } from './raster.js';
 
 const textDecoder = new TextDecoder();
 const gifSignature = new TextEncoder().encode('GIF89a');
 const invalidGif = () => new Error('Не удалось прочитать кадры GIF.');
+const comparisonBlockLimit = 8192;
 
 function parseGif(bytes, maxFrames) {
   const signature = textDecoder.decode(bytes.subarray(0, 6));
@@ -18,10 +21,13 @@ function parseGif(bytes, maxFrames) {
   }
   const word = (part, start) => part[start] | part[start + 1] << 8;
   const sizeOfTable = flags => 3 * (2 << (flags & 7));
-  function skipBlocks() {
+  function readBlocks(parts) {
     let data = read(read(1)[0]);
     const first = data;
-    while (data.length) data = read(read(1)[0]);
+    while (data.length) {
+      if (parts && parts.length <= comparisonBlockLimit) parts.push(data);
+      data = read(read(1)[0]);
+    }
     return first;
   }
 
@@ -37,7 +43,9 @@ function parseGif(bytes, maxFrames) {
     const block = read(1)[0];
     if (block === 0x3b) {
       const index = screen[5] * 3;
-      const background = globalPalette && index + 2 < globalPalette.length && frames.every(frame => frame.transparent === undefined) ?
+      const hasBackground = globalPalette && index + 2 < globalPalette.length &&
+        frames.every(frame => frame.transparent === undefined);
+      const background = hasBackground ?
         'rgb(' + [...globalPalette.subarray(index, index + 3)].join(', ') + ')' : null;
       return { width, height, plays, frames, background };
     }
@@ -49,20 +57,24 @@ function parseGif(bytes, maxFrames) {
         if (read(1)[0] !== 0) throw invalidGif();
       } else if (label === 0xff) {
         const application = textDecoder.decode(read(read(1)[0]));
-        const data = skipBlocks();
+        const data = readBlocks();
         if (['NETSCAPE2.0', 'ANIMEXTS1.0'].includes(application) && data.length >= 3 && data[0] === 1) {
           const repetitions = word(data, 1);
           plays = repetitions ? repetitions + 1 : 0;
         }
       } else {
-        skipBlocks();
+        readBlocks();
         if (label === 0x01) control = undefined;
       }
       continue;
     }
     if (block !== 0x2c) throw invalidGif();
-    if (frames.length >= maxFrames) throw new Error('Для редактирования можно открыть GIF с числом кадров до ' + maxFrames + '.');
-    if ((frames.length + 1) * width * height > MAX_LAYER_PIXELS) throw new Error('Кадры GIF превышают общий размер слоёв проекта.');
+    if (frames.length >= maxFrames) {
+      throw new Error('Для редактирования можно открыть GIF с числом кадров до ' + maxFrames + '.');
+    }
+    if ((frames.length + 1) * width * height > MAX_LAYER_PIXELS) {
+      throw new Error('Кадры GIF превышают общий размер слоёв проекта.');
+    }
     const descriptor = read(9);
     const x = word(descriptor, 0);
     const y = word(descriptor, 2);
@@ -73,34 +85,44 @@ function parseGif(bytes, maxFrames) {
     const palette = flags & 0x80 ? read(sizeOfTable(flags)) : globalPalette;
     if (!palette) throw invalidGif();
     const start = offset;
-    read(1);
-    skipBlocks();
+    const codeSize = read(1)[0];
+    const blocks = [];
+    readBlocks(blocks);
     const directive = control ? control[0] >> 2 & 7 : 0;
     frames.push({
       x, y, width: w, height: h, blend: true, dispose: directive === 2 ? 1 : directive === 3 ? 2 : 0,
       delay: normalizeFrameDelay(control ? word(control, 1) * 10 : 100),
       transparent: control && (control[0] & 1) ? control[3] : undefined,
-      interlaced: flags & 0x40, palette, payload: bytes.subarray(start, offset),
+      interlaced: flags & 0x40, palette, payload: bytes.subarray(start, offset), codeSize,
+      blocks: blocks.length <= comparisonBlockLimit ? blocks : null,
     });
     control = undefined;
   }
   throw invalidGif();
 }
 
-function standaloneFrame(frame) {
+function standaloneFrame(frame, file) {
   const { width, height, palette, interlaced, transparent, payload } = frame;
   const size = Uint8Array.of(width & 255, width >>> 8, height & 255, height >>> 8);
   const colors = Math.log2(palette.length / 3) - 1;
   const header = Uint8Array.of(...size, 0x80 | colors, transparent ?? 0, 0);
   const control = transparent === undefined ? [] : [Uint8Array.of(0x21, 0xf9, 4, 1, 0, 0, transparent, 0)];
   const image = Uint8Array.of(0x2c, 0, 0, 0, 0, ...size, interlaced);
-  return new Blob([gifSignature, header, palette, ...control, image, payload, Uint8Array.of(0x3b)], { type: 'image/gif' });
+  return new Blob([
+    gifSignature, header, animationFilePart(file, palette), ...control, image,
+    animationFilePart(file, payload), Uint8Array.of(0x3b),
+  ], { type: 'image/gif' });
 }
 
 export async function decodeAnimatedGif(file, maxFrames) {
   const { width, height, frames, plays, background } = parseGif(new Uint8Array(await file.arrayBuffer()), maxFrames);
   if (frames.length < 2) return null;
-  const output = await decodeRasterFrames(width, height, frames, standaloneFrame, invalidGif, background);
+  const repeats = sharedImageKeys(frames, ({ palette, payload, blocks, codeSize, interlaced, transparent }) => ({
+    parts: blocks ? [palette, ...blocks] : [palette, payload],
+    variant: `${palette.length}:${interlaced}:${transparent ?? -1}:${codeSize}:${Boolean(blocks)}`,
+  }));
+  const output = await decodeRasterFrames(width, height, frames, frame => standaloneFrame(frame, file),
+    invalidGif, background, repeats);
   return { width, height, frames: output, plays };
 }
 
@@ -152,7 +174,9 @@ function colorBox(samples) {
   }
   const ranges = high.map((value, index) => value - low[index]);
   const range = Math.max(...ranges);
-  return { samples, weight, axis: ranges.indexOf(range), score: samples.length > 1 ? (range + 1) * Math.sqrt(weight) : 0 };
+  return {
+    samples, weight, axis: ranges.indexOf(range), score: samples.length > 1 ? (range + 1) * Math.sqrt(weight) : 0,
+  };
 }
 
 function quantizedPalette(surface) {
@@ -260,11 +284,18 @@ function gifLzw(indices, minimum) {
   return new Blob(output);
 }
 
-export async function encodeGif(width, height, frames, playCount, renderFrame) {
+export function encodeGif(width, height, frames, playCount, renderFrame) {
+  return encodeGifWithFrameReader(width, height, frames, playCount,
+    prepare => async frame => prepare(await renderFrame(frame)));
+}
+
+export async function encodeGifWithFrameReader(width, height, frames, playCount, createReader) {
   if (!Number.isInteger(playCount) || playCount < 0 || playCount > 65536) {
     throw new Error('GIF поддерживает до 65536 проигрываний. Уменьшите их число или выберите APNG.');
   }
-  if (!frames.length || frames.some(frame => !validFrameDelay(frame.delay))) throw new Error('Проверьте длительность кадров.');
+  if (!frames.length || frames.some(frame => !validFrameDelay(frame.delay))) {
+    throw new Error('Проверьте длительность кадров.');
+  }
   const dimensions = Uint8Array.of(width & 255, width >>> 8, height & 255, height >>> 8);
   const parts = [gifSignature, Uint8Array.of(...dimensions, 0x80, 0, 0), new Uint8Array(6)];
   if (playCount !== 1) {
@@ -273,12 +304,15 @@ export async function encodeGif(width, height, frames, playCount, renderFrame) {
       Uint8Array.of(3, 1, repeats & 255, repeats >>> 8, 0));
   }
   let bytes = parts.reduce((size, part) => size + part.byteLength, 1);
+  const readFrame = createReader(surface => {
+    const { bits, palette, indices } = quantizedPalette(surface);
+    return { bits, palette, body: gifLzw(indices, Math.max(2, bits)) };
+  }, ({ palette, body }) => palette.byteLength + body.size);
   for (const frame of frames) {
-    const { bits, palette, indices } = quantizedPalette(renderFrame(frame));
+    const { bits, palette, body } = await readFrame(frame);
     const delay = Math.round(frame.delay / 10);
     const control = Uint8Array.of(0x21, 0xf9, 4, 9, delay & 255, delay >>> 8, 0, 0);
     const header = Uint8Array.of(0x2c, 0, 0, 0, 0, ...dimensions, 0x80 | (bits - 1));
-    const body = gifLzw(indices, Math.max(2, bits));
     bytes += control.byteLength + header.byteLength + palette.byteLength + body.size;
     if (bytes > maxGifSize) throw new Error('Анимация превышает 256 МБ. Уменьшите масштаб экспорта.');
     parts.push(control, header, palette, body);

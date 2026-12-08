@@ -10,7 +10,7 @@ export function activeFilters(filters) {
   return Boolean(filters?.enabled && (filters.blur || filters.sharpen || filters.noise));
 }
 
-function boxPass(input, output, width, height, radius, horizontal) {
+function boxPass(input, output, width, height, radius, horizontal, alphaScale) {
   const length = horizontal ? width : height;
   const scans = horizontal ? height : width;
   const advance = horizontal ? 4 : width * 4;
@@ -25,7 +25,7 @@ function boxPass(input, output, width, height, radius, horizontal) {
       const index = pixel(spot);
       for (let channel = 0; channel < 4; channel++) {
         const value = input[index + channel];
-        sums[channel] += horizontal && channel < 3 ? value * input[index + 3] / 255 : value;
+        sums[channel] += horizontal && channel < 3 ? value * input[index + 3] / alphaScale : value;
       }
     }
     for (let spot = 0; spot < length; spot++) {
@@ -34,9 +34,9 @@ function boxPass(input, output, width, height, radius, horizontal) {
       const add = pixel(spot + radius + 1);
       for (let channel = 0; channel < 4; channel++) {
         output[index + channel] = !horizontal && channel < 3 ?
-          (sums[3] ? sums[channel] * 255 / sums[3] : 0) : sums[channel] / size;
+          (sums[3] ? sums[channel] * alphaScale / sums[3] : 0) : sums[channel] / size;
         const delta = horizontal && channel < 3 ?
-          (input[add + channel] * input[add + 3] - input[remove + channel] * input[remove + 3]) / 255 :
+          (input[add + channel] * input[add + 3] - input[remove + channel] * input[remove + 3]) / alphaScale :
           input[add + channel] - input[remove + channel];
         sums[channel] += delta;
       }
@@ -44,16 +44,30 @@ function boxPass(input, output, width, height, radius, horizontal) {
   }
 }
 
-export function applyFilters(image, settings) {
+function noiseSeed(index) {
+  let seed = 0x71b34d23;
+  let factor = 1664525;
+  let increment = 1013904223;
+  while (index) {
+    if (index % 2) seed = (Math.imul(seed, factor) + increment) >>> 0;
+    increment = Math.imul(increment, factor + 1);
+    factor = Math.imul(factor, factor);
+    index = Math.floor(index / 2);
+  }
+  return seed;
+}
+
+export function applyFilters(image, settings, origin = null) {
   const { data, width, height } = image;
   const { blur, sharpen, noise } = settings;
+  const alphaScale = data instanceof Float32Array ? 1 : 255;
   if (blur) {
-    const temporary = new Uint8ClampedArray(data.length);
-    boxPass(data, temporary, width, height, blur, true);
-    boxPass(temporary, data, width, height, blur, false);
+    const temporary = new data.constructor(data.length);
+    boxPass(data, temporary, width, height, blur, true, alphaScale);
+    boxPass(temporary, data, width, height, blur, false, alphaScale);
   }
   if (sharpen) {
-    const source = new Uint8ClampedArray(data);
+    const source = data.slice();
     const strength = sharpen / 100;
     for (let y = 0; y < height; y++) {
       const row = y * width;
@@ -72,18 +86,21 @@ export function applyFilters(image, settings) {
             (value - source[right + channel]) * source[right + 3] +
             (value - source[above + channel]) * source[above + 3] +
             (value - source[below + channel]) * source[below + 3];
-          data[index + channel] = value + difference * strength / 255;
+          data[index + channel] = value + difference * strength / alphaScale;
         }
       }
     }
   }
   if (noise) {
     let seed = 0x71b34d23;
-    for (let index = 0; index < data.length; index += 4) {
-      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
-      if (!data[index + 3]) continue;
-      const grain = (seed / 0x100000000 - .5) * noise * 2;
-      for (let channel = 0; channel < 3; channel++) data[index + channel] += grain;
+    for (let row = 0, index = 0; row < height; row++) {
+      if (origin) seed = noiseSeed((origin.y + row) * origin.stride + origin.x);
+      for (let column = 0; column < width; column++, index += 4) {
+        seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+        if (!data[index + 3]) continue;
+        const grain = (seed / 0x100000000 - .5) * noise * 2 * alphaScale / 255;
+        for (let channel = 0; channel < 3; channel++) data[index + channel] += grain;
+      }
     }
   }
   return image;
