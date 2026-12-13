@@ -713,6 +713,7 @@
           <span data-icon="redo"></span>
         </button>
         <button type="button" data-timeline="play">Воспроизвести</button>
+        <button type="button" data-timeline="export-selected" disabled>Экспорт выбранных</button>
         <button type="button" data-action="close">Отмена</button>
         <button class="primary" type="submit">Сохранить кадры</button>
       </div>
@@ -898,6 +899,7 @@
   <dialog id="export-dialog" aria-labelledby="export-title">
     <form id="export-form">
       <h2 id="export-title">Экспорт изображения</h2>
+      <p id="export-frame-selection" class="action-note" hidden></p>
       <label>Формат
         <select name="format">
           <option value="png">PNG · прозрачность</option>

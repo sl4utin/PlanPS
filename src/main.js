@@ -53,7 +53,9 @@ import { applyLinearMacroStep, applyMacro, applyMacroStep } from './engine/macro
 import { MAX_REGIONS, shiftRegions, validRegion } from './engine/regions.js';
 import { moveArtboards } from './engine/artboards.js';
 import { applyComposition, captureComposition, MAX_COMPOSITIONS, shiftCompositions } from './engine/compositions.js';
-import { frameInterval, frameSheetLayout, removeAnimationSource, suggestFrameColumns } from './engine/animation.js';
+import {
+  formatFrameNumbers, frameInterval, frameSheetLayout, removeAnimationSource, suggestFrameColumns,
+} from './engine/animation.js';
 import { guideAnchors, guideKey, guideSnap, MAX_GUIDES, moveGuides, validGuides } from './engine/guides.js';
 import { clippingBase, normalizeClipping } from './engine/clipping.js';
 import { cropBox, inverseMatrix, layerBounds, layerMatrix, mapPoint } from './engine/geometry.js';
@@ -3573,6 +3575,8 @@ get('new-form').addEventListener('submit', event => {
 });
 
 const exportForm = get('export-form');
+const exportDialog = get('export-dialog');
+let exportScope = null;
 const timelineDialog = get('timeline-dialog');
 let pendingFrame;
 let paintingFrame = false;
@@ -3618,6 +3622,7 @@ const showTimeline = createTimeline(timelineDialog, {
     drawSurface();
     drawOverlay();
   },
+  exportSelection: (current, numbers, notify) => showExportDialog({ current, numbers, notify }),
   save: next => {
     const current = state();
     if (next.layers === current.layers && next.compositions === current.compositions &&
@@ -3828,7 +3833,7 @@ function exportOptions() {
     'tiff-source', 'tiff-channels', 'tiff-working', 'tiff-linear', 'tiff-srgb16', 'tiff-selection', 'zip-linear-regions',
   ].includes(format);
   const scale = fixedScale ? 100 : Number(scaleInput.value) || 100;
-  const range = frameExportFormats.includes(format) ? {
+  const range = !exportScope && frameExportFormats.includes(format) ? {
     first: exportForm.elements.namedItem('first-frame').valueAsNumber,
     last: exportForm.elements.namedItem('last-frame').valueAsNumber,
   } : undefined;
@@ -3842,28 +3847,41 @@ function exportOptions() {
 
 function syncExportDialog() {
   const formatSelect = exportForm.elements.namedItem('format');
-  const areas = state().regions;
-  const linearAreas = areas.length + state().artboards.length;
-  const variants = state().compositions;
-  const frames = state().animation?.frames ?? [];
-  const layer = currentLayer();
+  const current = exportScope?.current ?? state();
+  const areas = current.regions;
+  const linearAreas = areas.length + current.artboards.length;
+  const variants = current.compositions;
+  const frames = current.animation?.frames ?? [];
+  const layer = activeLayer(current);
   const originalTiff = layer.sourceRaster;
   const workingTiff = workingRaster(layer);
-  const sourceOption = formatSelect.querySelector('[value="tiff-source"]');
-  sourceOption.disabled = !originalTiff;
-  const sourceModel = originalTiff?.model === 'cmyk' ? ' CMYK' : '';
-  sourceOption.textContent = originalTiff ?
-    `TIFF · исходник${sourceModel} ${originalTiff.depth} бит` : 'TIFF · исходник';
-  formatSelect.querySelector('[value="tiff-channels"]').disabled = !layer.channelCorrections?.length;
-  formatSelect.querySelector('[value="tiff-working"]').disabled = !workingTiff;
-  formatSelect.querySelector('[value="tiff-linear"]').disabled = !state().linearRgb;
-  formatSelect.querySelector('[value="tiff-srgb16"]').disabled = !state().linearRgb;
-  formatSelect.querySelector('[value="tiff-selection"]').disabled = !state().linearRgb || !selection;
-  formatSelect.querySelector('[value="zip-regions"]').disabled = !areas.length;
-  formatSelect.querySelector('[value="zip-linear-regions"]').disabled = !state().linearRgb || !linearAreas;
-  formatSelect.querySelector('[value="zip-compositions"]').disabled = !variants.length;
-  for (const option of frameExportFormats) formatSelect.querySelector(`[value="${option}"]`).disabled = !frames.length;
-  if (formatSelect.selectedOptions[0]?.disabled) formatSelect.value = 'png';
+  for (const option of formatSelect.options) {
+    const frameFormat = frameExportFormats.includes(option.value);
+    option.hidden = Boolean(exportScope) && !frameFormat;
+    option.disabled = option.hidden || (frameFormat && !frames.length);
+  }
+  if (!exportScope) {
+    const sourceOption = formatSelect.querySelector('[value="tiff-source"]');
+    sourceOption.disabled = !originalTiff;
+    const sourceModel = originalTiff?.model === 'cmyk' ? ' CMYK' : '';
+    sourceOption.textContent = originalTiff ?
+      `TIFF · исходник${sourceModel} ${originalTiff.depth} бит` : 'TIFF · исходник';
+    formatSelect.querySelector('[value="tiff-channels"]').disabled = !layer.channelCorrections?.length;
+    formatSelect.querySelector('[value="tiff-working"]').disabled = !workingTiff;
+    formatSelect.querySelector('[value="tiff-linear"]').disabled = !current.linearRgb;
+    formatSelect.querySelector('[value="tiff-srgb16"]').disabled = !current.linearRgb;
+    formatSelect.querySelector('[value="tiff-selection"]').disabled = !current.linearRgb || !selection;
+    formatSelect.querySelector('[value="zip-regions"]').disabled = !areas.length;
+    formatSelect.querySelector('[value="zip-linear-regions"]').disabled = !current.linearRgb || !linearAreas;
+    formatSelect.querySelector('[value="zip-compositions"]').disabled = !variants.length;
+  }
+  if (!formatSelect.value || formatSelect.selectedOptions[0]?.disabled) {
+    formatSelect.value = exportScope ? 'apng' : 'png';
+  }
+  get('export-title').textContent = exportScope ? 'Экспорт выбранных кадров' : 'Экспорт изображения';
+  const frameSelection = get('export-frame-selection');
+  frameSelection.hidden = !exportScope;
+  frameSelection.textContent = exportScope ? 'Кадры на шкале ' + formatFrameNumbers(exportScope.numbers) : '';
   const { format, photoshop, fixedScale, scale, quality, range } = exportOptions();
   const firstFrame = exportForm.elements.namedItem('first-frame');
   const lastFrame = exportForm.elements.namedItem('last-frame');
@@ -3871,13 +3889,14 @@ function syncExportDialog() {
   firstFrame.disabled = lastFrame.disabled = !range;
   firstFrame.max = lastFrame.max = frames.length;
   lastFrame.min = range?.first || 1;
-  const frameCount = range ? (frameInterval(frames, range.first, range.last)?.length ?? 0) : 0;
+  const interval = range && frameInterval(frames, range.first, range.last);
+  const frameCount = exportScope ? frames.length : (interval?.length ?? 0);
   const maxPlays = format === 'animated-webp' ? 65535 : format === 'gif' ? 65536 : Infinity;
-  formatSelect.setCustomValidity(state().animation?.plays > maxPlays ?
+  formatSelect.setCustomValidity(current.animation?.plays > maxPlays ?
     'Для этого формата выберите до ' + maxPlays + ' проигрываний.' : '');
   const layerTiff = format === 'tiff-working' ? workingTiff :
     ['tiff-source', 'tiff-channels'].includes(format) ? originalTiff : null;
-  const { width, height } = layerTiff ?? (format === 'tiff-selection' ? selection : exportDimensions(state(), scale));
+  const { width, height } = layerTiff ?? (format === 'tiff-selection' ? selection : exportDimensions(current, scale));
   const qualityField = get('export-quality-control');
   const scaleInput = exportForm.elements.namedItem('scale');
   const columnsInput = exportForm.elements.namedItem('columns');
@@ -3930,24 +3949,62 @@ function syncExportDialog() {
     format === 'zip-linear-regions' ? `${linearAreas} TIFF` :
     format === 'zip-compositions' ? `${variants.length} PNG` :
     sheet ? (layout ? `${layout.width} × ${layout.height} px · Кадров ${frameCount}` : '') :
-    range ? (frameCount ? `Кадров ${frameCount} · ${width} × ${height} px` : '') :
+    (range || exportScope) ? (frameCount ? `Кадров ${frameCount} · ${width} × ${height} px` : '') :
     (format === 'zip-documents' ? '' : `${width} × ${height} px`);
 }
 
+function clearExportScope() {
+  const scope = exportScope;
+  if (!scope) return;
+  exportScope = null;
+  exportForm.elements.namedItem('format').value = scope.previousFormat;
+  return scope;
+}
+
+function showExportDialog(scope) {
+  if (busy || exportDialog.open) return false;
+  clearExportScope();
+  const format = exportForm.elements.namedItem('format');
+  exportScope = scope ? { ...scope, previousFormat: format.value } : null;
+  const current = exportScope?.current ?? state();
+  const count = current.animation?.frames.length ?? 0;
+  const columns = exportForm.elements.namedItem('columns');
+  if (columns.valueAsNumber > count) columns.value = '';
+  exportForm.elements.namedItem('first-frame').value = 1;
+  exportForm.elements.namedItem('last-frame').value = Math.max(1, count);
+  columns.disabled = true;
+  syncExportDialog();
+  exportDialog.showModal();
+  return true;
+}
+
+exportDialog.addEventListener('close', () => {
+  if (!exportDialog.open) clearExportScope()?.notify('');
+});
 exportForm.addEventListener('input', syncExportDialog);
 exportForm.addEventListener('submit', async event => {
   event.preventDefault();
   const { format, scale, quality, columns, gap, manifest, range } = exportOptions();
-  get('export-dialog').close();
+  if (busy || (exportScope && !frameExportFormats.includes(format))) return;
+  const scope = clearExportScope();
+  const current = scope?.current ?? state();
   busy = true;
-  status('Экспортирую…');
+  exportDialog.close();
+  const report = (message, running = false) => {
+    status(message);
+    scope?.notify(message, running);
+  };
+  report('Экспортирую…', true);
   try {
-    const result = format.startsWith('zip-') ?
-      await exportBatch(state(), documents.map((item, index) => index === documentIndex ? state() : item.history.state), format, scale, { range }) :
-      await exportImage(state(), format, { scale, quality, columns, gap, manifest, range, selection });
-    status(result ? 'Экспорт готов' : 'Экспорт отменён');
+    const options = { scale, quality, columns, gap, manifest, range, selection: scope ? null : selection };
+    const exportDocuments = format === 'zip-documents' ?
+      documents.map((item, index) => index === documentIndex ? current : item.history.state) : [];
+    const output = format.startsWith('zip-') ?
+      await exportBatch(current, exportDocuments, format, scale, { range }) :
+      await exportImage(current, format, options);
+    report(output ? 'Экспорт готов' : 'Экспорт отменён');
   } catch (error) {
-    status(error.message);
+    report(error.message);
   } finally {
     busy = false;
   }
@@ -4219,16 +4276,7 @@ const actions = {
   open: () => chooseFile('open'),
   import: () => chooseFile('import'),
   save,
-  export: () => {
-    const count = state().animation?.frames.length ?? 0;
-    const columns = exportForm.elements.namedItem('columns');
-    if (columns.valueAsNumber > count) columns.value = '';
-    exportForm.elements.namedItem('first-frame').value = 1;
-    exportForm.elements.namedItem('last-frame').value = Math.max(1, count);
-    columns.disabled = true;
-    syncExportDialog();
-    get('export-dialog').showModal();
-  },
+  export: () => showExportDialog(),
   undo: () => historyStep('undo'),
   redo: () => historyStep('redo'),
   fit,

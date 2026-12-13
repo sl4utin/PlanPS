@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
-import { animationPlaybackTime, frameAtTime, frameEndTimes } from '../src/engine/animation.js';
+import {
+  animationPlaybackTime, formatFrameNumbers, frameAtTime, frameEndTimes, selectedFrameSequence,
+} from '../src/engine/animation.js';
 import { DocumentHistory } from '../src/engine/document.js';
 
 const ends = frameEndTimes([37, 120, 45, 80].map(delay => ({ delay })));
@@ -38,3 +40,19 @@ large.commit(draft(4));
 assert.deepEqual(large.future, []);
 
 console.log('Checked the shared history depth, distinct raster budget and redo branching.');
+
+const frames = [{ delay: 32 }, { delay: 65 }, { delay: 121 }, { delay: 420 }];
+const pick = indices => selectedFrameSequence(frames, indices);
+assert.deepEqual(pick([3, 0, 2]).numbers, [1, 3, 4]);
+assert.deepEqual(pick([3, 0, 3, 0]).frames, [frames[0], frames[3]]);
+assert.deepEqual(pick([-1, 9, NaN, 1.5, '1']), { frames: [], numbers: [] });
+assert.deepEqual(pick(new Set()), { frames: [], numbers: [] });
+const independent = pick([0, 2]);
+assert.equal(independent.frames[1], frames[2]);
+independent.frames.reverse();
+assert.deepEqual(frames.map(({ delay }) => delay), [32, 65, 121, 420]);
+assert.equal(formatFrameNumbers([]), '');
+assert.equal(formatFrameNumbers([5]), '5');
+assert.equal(formatFrameNumbers([1, 2, 3, 5, 7, 8, 9]), '1–3, 5, 7–9');
+assert.equal(formatFrameNumbers(Array.from({ length: 120 }, (_, index) => index + 1)), '1–120');
+console.log('Checked selected frame order, boundaries, independence and compact frame numbers.');

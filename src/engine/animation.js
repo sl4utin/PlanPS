@@ -89,6 +89,29 @@ export function frameInterval(frames, first, last) {
   return frames.slice(first - 1, last);
 }
 
+export function selectedFrameSequence(frames, indices) {
+  const chosen = new Set(indices);
+  const selected = [];
+  const numbers = [];
+  for (const [index, frame] of frames.entries()) {
+    if (!chosen.has(index)) continue;
+    selected.push(frame);
+    numbers.push(index + 1);
+  }
+  return { frames: selected, numbers };
+}
+
+export function formatFrameNumbers(numbers) {
+  const ranges = [];
+  for (let first = 0; first < numbers.length;) {
+    let last = first;
+    while (numbers[last + 1] === numbers[last] + 1) last++;
+    ranges.push(first === last ? String(numbers[first]) : `${numbers[first]}–${numbers[last]}`);
+    first = last + 1;
+  }
+  return ranges.join(', ');
+}
+
 const transitionCurves = {
   linear: progress => progress,
   'ease-in': progress => progress ** 2,

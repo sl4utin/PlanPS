@@ -1,6 +1,6 @@
 import {
   animationFrameName, animationPlaybackTime, createFrameTransition, DEFAULT_FRAME_DELAY, frameAtTime, frameEndTimes,
-  MAX_FRAME_DELAY, MAX_FRAMES, MIN_FRAME_DELAY, retimeFrameDelays, validFrameDelay,
+  MAX_FRAME_DELAY, MAX_FRAMES, MIN_FRAME_DELAY, retimeFrameDelays, selectedFrameSequence, validFrameDelay,
 } from '../engine/animation.js';
 import { captureComposition, MAX_COMPOSITIONS } from '../engine/compositions.js';
 import { DocumentHistory } from '../engine/document.js';
@@ -16,7 +16,9 @@ function formatTime(time) {
   return Math.floor(seconds / 60) + ':' + withinMinute + '.' + milliseconds;
 }
 
-export function createTimeline(dialog, { getState, paint, createRenderer, onRenderError, restore, save }) {
+export function createTimeline(dialog, {
+  getState, paint, createRenderer, onRenderError, restore, save, exportSelection,
+}) {
   const form = dialog.querySelector('form');
   const field = name => form.elements.namedItem(name);
   const button = name => form.querySelector('[data-timeline="' + name + '"]');
@@ -46,6 +48,7 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
   const submit = form.querySelector('button[type="submit"]');
   const undo = button('undo');
   const redo = button('redo');
+  const exportSelected = button('export-selected');
   images.accept = frameImageTypes;
   let draft;
   let history;
@@ -53,6 +56,7 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
   let historicalLoop = true;
   let historicalPlays = 1;
   let pendingImport;
+  let exportRequest;
   let frames = [];
   let ends = [];
   let total = 0;
@@ -119,7 +123,7 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
     transitionNote.textContent = message;
   }
 
-  function showImportNote(message) {
+  function showOperationNote(message) {
     importNote.hidden = !message;
     importNote.textContent = message;
   }
@@ -136,7 +140,12 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
     inputs.disabled = loading;
     submit.disabled = loading;
     button('play').disabled = loading || !frames.length;
+    syncExportAction();
     syncHistory();
+  }
+
+  function syncExportAction() {
+    exportSelected.disabled = !exportSelection || !chosen.size || Boolean(pendingImport);
   }
 
   function snapshot() {
@@ -177,7 +186,7 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
     syncLoop();
     if (changedSources) syncSources(next.sourceId);
     else source.value = next.sourceId;
-    showImportNote('');
+    if (!exportRequest) showOperationNote('');
     renderList(next.selected, next.chosen);
     anchor = next.anchor;
     syncHistory();
@@ -260,6 +269,7 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
     selectionNote.hidden = count < 2;
     selectionNote.textContent = count > 1 ? 'Выбрано ' + count + ' из ' + frames.length : '';
     syncRetime();
+    syncExportAction();
     button('earlier').disabled = !frame || chosen.has(0);
     button('later').disabled = !frame || chosen.has(frames.length - 1);
     button('duplicate').disabled = !frame || frames.length + count > MAX_FRAMES;
@@ -441,6 +451,21 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
   button('earlier').addEventListener('click', () => nudgeFrames(-1));
   button('later').addEventListener('click', () => nudgeFrames(1));
   button('play').addEventListener('click', play);
+  exportSelected.addEventListener('click', () => {
+    if (exportSelected.disabled || !delay.reportValidity() || !plays.reportValidity()) return;
+    const sequence = selectedFrameSequence(frames, chosen);
+    if (!sequence.frames.length) return;
+    stop();
+    const request = {};
+    const report = (message, running) => {
+      if (!dialog.open || exportRequest !== request) return;
+      showOperationNote(message);
+      if (!running) exportRequest = null;
+    };
+    if (!exportSelection(draftWithAnimation(sequence.frames), sequence.numbers, report)) return;
+    exportRequest = request;
+    showOperationNote('');
+  });
   undo.addEventListener('click', () => historyStep('undo'));
   redo.addEventListener('click', () => historyStep('redo'));
   dialog.addEventListener('keydown', event => {
@@ -471,9 +496,10 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
     const previous = beginChange();
     const request = {};
     pendingImport = request;
+    exportRequest = null;
     const index = selectionEnd() + 1;
     lockImport(true);
-    showImportNote('Загружаю изображения…');
+    showOperationNote('Загружаю изображения…');
     try {
       const imported = await insertImageFrames(draft, files, frames.length);
       if (pendingImport !== request || !dialog.open) return;
@@ -481,10 +507,10 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
       frames.splice(index, 0, ...imported.frames);
       syncSources(imported.frames[0].compositionId);
       renderList(index);
-      showImportNote('');
+      showOperationNote('');
       recordChange(previous);
     } catch (error) {
-      if (pendingImport === request && dialog.open) showImportNote(error.message);
+      if (pendingImport === request && dialog.open) showOperationNote(error.message);
     } finally {
       if (pendingImport === request) {
         pendingImport = null;
@@ -582,13 +608,17 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
   for (const field of [delay, plays]) {
     field.addEventListener('blur', () => { if (editingField === field) editingField = null; });
   }
+  function draftWithAnimation(frameList) {
+    const count = plays.valueAsNumber;
+    const hasTimeline = frameList.length || draft.animation || draft.compositions.length;
+    const animation = hasTimeline ?
+      { loop: loop.checked, ...(loop.checked || count === 1 ? {} : { plays: count }), frames: frameList } : null;
+    return { ...draft, animation };
+  }
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (pendingImport || !delay.reportValidity() || !plays.reportValidity()) return;
-    const count = plays.valueAsNumber;
-    const hasTimeline = frames.length || draft.animation || draft.compositions.length;
-    const animation = hasTimeline ? { loop: loop.checked, ...(loop.checked || count === 1 ? {} : { plays: count }), frames: [...frames] } : null;
-    const next = { ...draft, animation };
+    const next = draftWithAnimation([...frames]);
     dialog.close();
     save(next);
   });
@@ -596,6 +626,7 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
     if (dialog.open) return;
     stop();
     pendingImport = null;
+    exportRequest = null;
     draft = null;
     history = null;
     editingField = null;
@@ -625,7 +656,7 @@ export function createTimeline(dialog, { getState, paint, createRenderer, onRend
     editingField = null;
     syncLoop();
     lockImport(false);
-    showImportNote('');
+    showOperationNote('');
     dialog.showModal();
     renderList(0);
   };
